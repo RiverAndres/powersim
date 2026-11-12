@@ -14,7 +14,7 @@ authors = [
 ]
 
 dependencies = [
-  "esios_request @ git+https://github.com/RiverAndres/esios_request.git",
+  "esios_request @ git+https://github.com/RiverAndres/esios_request.git@1.4.0",
   "numpy>=2.0",
   "pandas>=2.2",
   "pyomo>=6.9",

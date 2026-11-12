@@ -35,7 +35,7 @@ Assets are grouped in a `System` that also defines the grid access capacity (buy
 | aFRR | Secondary regulation |
 | mFRR | Tertiary regulation |
 
-Market data is retrieved from ESIOS (Red Eléctrica de España) with a personal ESIOS token.
+Market data is retrieved from ESIOS (Red Eléctrica de España) with a personal ESIOS token, through the [esios_request](https://github.com/RiverAndres/esios_request) library.
 
 **Algorithms**
 
@@ -56,7 +56,7 @@ powersim aims to simulate a possible *real* operation of a *real* asset. Planned
 - Python 3.12 or newer
 - [Pyomo](https://www.pyomo.org/) and [pandas](https://pandas.pydata.org/)
 - A solver supported by Pyomo (HiGHS is the default)
-- An ESIOS token to download market data
+- An ESIOS token to download market data (<https://www.esios.ree.es/es/token>), passed to `get_info` or set in the `ESIOS_API_KEY` environment variable
 
 ## Installation
 
@@ -87,9 +87,9 @@ system.add_module(Battery(capacity=100, rte=0.85, c_rate=0.5, name="bat001"))
 
 # 2. Get the market data
 day_ahead = DayAhead().get_info(
-    esios_token="YOUR_ESIOS_TOKEN",
-    start_date="2025/01/01T00:00:00Z",
-    end_date="2025/01/31T23:00:00Z",
+    start_date="2025-01-01",
+    end_date="2025-01-31T23:59",
+    esios_token="YOUR_ESIOS_TOKEN",  # or set the ESIOS_API_KEY environment variable
 )
 
 # 3. Create the optimizer (your system and markets are copied, not modified)
@@ -218,7 +218,25 @@ The maximum power output is derived as `capacity * c_rate`.
 
 ### Markets
 
-A market (`Market`) holds the datasets needed to model it. `DayAhead.get_info(esios_token, start_date, end_date)` downloads them from ESIOS and returns the market itself. `use_cache=True` enables caching of the ESIOS requests.
+A market (`Market`) holds the datasets needed to model it. `get_info` downloads them from ESIOS and returns the market itself:
+
+```python
+market.get_info(start_date, end_date, *, esios_token=None, use_cache=True, client=None)
+```
+
+- `start_date` / `end_date` (both inclusive): `str` (ISO 8601 or `"2025/01/01T00:00:00Z"`), `datetime`, `date` or `pd.Timestamp`. Dates **without a time zone are Madrid time**; add `Z` to mean UTC.
+- `esios_token`: your ESIOS token. If omitted, the `ESIOS_API_KEY` environment variable is used.
+- `use_cache` (default `True`): downloaded data is kept on disk by `esios_request` and reused. Months that are already over are never downloaded again, so data that ESIOS publishes or corrects later is not picked up until you call `esios_request.clear_cache()`.
+- `client`: an `esios_request.EsiosClient` to reuse when downloading several markets (`esios_token` and `use_cache` are then ignored):
+
+```python
+from esios_request import EsiosClient
+
+with EsiosClient(use_cache=True) as client:
+    markets = [m.get_info("2025-01-01", "2025-12-31T23:59", client=client) for m in (DayAhead(), AFRR())]
+```
+
+Each dataset is a DataFrame indexed by time (UTC) with a `value` column and one row per instant. Prices are the ones of the Spanish zone. If ESIOS returns no data for a dataset, or several values per instant, `get_info` raises `MarketDataError` instead of continuing with unusable data. Before 2024-11-19 23:00 UTC the aFRR band had a single price, which `AFRR` uses for both directions.
 
 ### Optimizers
 

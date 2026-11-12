@@ -12,7 +12,8 @@ Spanish: reply in Spanish. Code, identifiers and docstrings are in English.
 - Tests: `.venv\Scripts\python.exe -m pytest`
 - Lint/format: `.venv\Scripts\python.exe -m ruff check .` / `... -m ruff format .`
 - Default solver: HiGHS (`highspy`), no external installation needed.
-- Dependencies: declared as ranges in `pyproject.toml`. `requirements.txt` is the exact
+- Dependencies: declared as ranges in `pyproject.toml` (`esios_request` is pinned to a git tag,
+  currently `1.4.0`; bump the tag there to upgrade it). `requirements.txt` is the exact
   `pip freeze` of the environment (UTF-8, not UTF-16); when a dependency is added or changed,
   update both.
 - `esios_request` is the user's own library (github.com/RiverAndres/esios_request, local copy in
@@ -24,9 +25,14 @@ Strict separation between **what is studied** (domain) and **how it is optimized
 
 - Domain (knows nothing about optimization):
   - `powersim/assets/modules.py`: `Module`, `Battery`, `Photovoltaic`, `System`.
-  - `powersim/markets/markets.py`: `Market` (ABC) and `DayAhead`, `IntraDay01..03`, `AFRR`, `MFRR`.
-    `get_info(esios_token, start_date, end_date, use_cache)` downloads from ESIOS and fills
-    `self.datasets: dict[str, pd.DataFrame]` (DataFrames indexed by timestamp with a `value` column).
+  - `powersim/markets/markets.py`: `Market` (base class) and `DayAhead`, `IntraDay01..03`, `AFRR`, `MFRR`.
+    `get_info(start_date, end_date, *, esios_token=None, use_cache=True, client=None)` downloads
+    from ESIOS with `esios_request.EsiosClient` and fills `self.datasets: dict[str, pd.DataFrame]`
+    (DataFrames indexed by timestamp with a `value` column, one row per instant). Each market
+    declares its datasets in `indicators = {alias: geo_id or None}`: prices need `SPAIN` (they are
+    published per country, Portugal first), the other indicators have a single geography
+    (Península, 8741) and return nothing if filtered. All downloads go through `_fetch`, which
+    raises `MarketDataError` on empty or ambiguous (several values per instant) datasets.
 - Optimization:
   - `powersim/optimizers/optimizer.py`: base `Optimizer`. Declares `system_class` and `market_map`
     and in `__init__` converts (deep copy) the system and markets to their child classes.
@@ -57,7 +63,8 @@ Strict separation between **what is studied** (domain) and **how it is optimized
   Checks that validate the simulation/optimizer (balance, model limits) go to the **Developer**
   tab (user-only, for debugging), never to the analysis tabs.
 - `powersim/cook_book/`: high-level recipes (sizing, reports).
-- `powersim/utils/cache.py`: disk cache (`%TEMP%/powersim_cache`).
+- `powersim/utils/cache.py`: disk cache (`%TEMP%/powersim_cache`) for the PVGIS downloads of
+  `Photovoltaic`. ESIOS data is cached by `esios_request` itself (`use_cache`), not here.
 
 ### Contract of the `Milp_*` classes
 
@@ -103,8 +110,11 @@ domain name (`"AFRR"`).
 
 ## Known state
 
-- `MFRR` is incomplete: `get_info` downloads indicator `""` and `Milp_MFRR` does not define
-  `Market_output_*`. Do not use it until it is finished.
+- `MFRR` is incomplete: it declares no indicators (`get_info` raises `NotImplementedError`) and
+  `Milp_MFRR` does not define `Market_output_*`. Do not use it until it is finished.
+- Datasets of one market can have different resolutions (e.g. `p_pmd` every 15 min and `e_pmd`
+  hourly before October 2025; aFRR band every 15 min and activated energy hourly in 2024). They
+  are not aligned yet: it belongs to the presolve stage in `.claude/TODO.md`.
 - Known bugs are covered by tests marked `xfail(strict=True)`; when fixing one, remove its marker.
 - `.claude/ROADMAP.md` holds the user's work order (dashboard → TODO/esios_request → tests →
   optimizers + price forecasting → UI) and the later SaaS plan: read it when planning work.
@@ -114,7 +124,9 @@ domain name (`"AFRR"`).
 ## Tests
 
 - Tests must not call ESIOS or require a token. For now market data is synthetic, built in
-  `tests/conftest.py`; real data snapshots may be added later as fixtures under `tests/data/`.
+  `tests/conftest.py`; `get_info` is tested with the `FakeClient` of
+  `tests/test_markets_download.py`, passed as `client=`; real data snapshots may be added later
+  as fixtures under `tests/data/`.
 
 ## Rules
 
