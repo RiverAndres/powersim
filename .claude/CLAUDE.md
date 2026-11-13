@@ -36,7 +36,13 @@ Strict separation between **what is studied** (domain) and **how it is optimized
 - Optimization:
   - `powersim/optimizers/optimizer.py`: base `Optimizer`. Declares `system_class` and `market_map`
     and in `__init__` converts (deep copy) the system and markets to their child classes.
-    **The user's objects are never modified.**
+    **The user's objects are never modified.** The presetup is **specific to each optimizer**
+    (user, 2026-11-13: not every optimizer needs the same one): `powersim/optimizers/presetup.py`
+    holds reusable functions with no optimization code (`align_markets`, `align_generators`,
+    `power_limits`, `market_order`), and each optimizer composes its own in an internal method
+    called first in `solve()` (`PerfectOptimizer._presetup()`: datasets on one quarter-hourly
+    index, PV aligned to it, plant power limits `PowerLimits`, market clearing order
+    `market_sequence`). Named "presetup", not "presolve", on purpose.
   - `powersim/optimizers/milp_optimizer/`: `PerfectOptimizer` (`milp_model.py`), market `Milp_*`
     classes (`milp_markets.py`) and module classes (`milp_modules.py`, with `Milp_System.module_map`).
 - Results: `powersim/visualization/results.py` (`SimulationResult`: plots and Excel export;
@@ -78,7 +84,7 @@ After conversion, markets are instances of the `Milp_*` class: to check the mark
 `isinstance(market, AFRR)`, never `market.__class__.__name__ == "AFRR"`. `parent_name` keeps the
 domain name (`"AFRR"`).
 
-`PerfectOptimizer.solve()` flow: `_model_setup()` → `_objective_maximize_revenues()` → `_solve()`.
+`PerfectOptimizer.solve()` flow: `_presetup()` → `_model_setup()` → `_objective_maximize_revenues()` → `_solve()`.
 
 ### Adding a market / asset / optimizer
 
@@ -95,12 +101,24 @@ domain name (`"AFRR"`).
 - `model.dt[t]` is the period length in hours (data may be hourly or quarter-hourly); energy is
   always power × `dt`, never assume 1 h.
 - **Exception: aFRR band prices are €/MW** and pay for availability offered in the interval, so
-  band revenues are `Band × price` **without** `dt`. Activation energy is still priced in €/MWh
+  band revenues are `Band × price` **without** `dt`. Confirmed by the user (2026-11-13) with P.O. 14.4 §16
+  (`DCRSS = RSS × PMRSS` in every quarter-hour period, §3.2.g) and real plant settlements: do
+  not question it again (a 5 MW battery earning ~0.5 M€/MW·year of band in 2025 is consistent). Activation energy is still priced in €/MWh
   (× `dt`).
 - aFRR activations are predefined inputs (computed before optimizing): do **not** reserve
   energy (SOC) for them; the perfect-foresight model already guarantees they are met.
 - Simultaneous charge and discharge of a battery is **intentionally allowed** in the base model
-  (avoids extra binaries). Do not add exclusivity constraints unless the user asks.
+  (avoids extra binaries). Do not add exclusivity constraints unless the user asks. Note: a
+  battery with a cycle limit, `rsoc` or `resting_period` already gets mode binaries with
+  exclusivity (`Milp_Battery._additional_components`), so there it cannot charge and discharge
+  at once.
+- `rsoc` (resting state of charge, a manufacturer warranty condition): the average SOC of the
+  periods in rest mode (0 MW), monthly or yearly, must stay within the given range. With `rsoc`
+  a minimum power is mandatory (`min_power_output` in MW, default 5 % of the battery power), so
+  an idle period is always a rest period. The model may trickle at the minimum power instead of
+  resting; that formulation is accepted by the user (2026-11-13, verified on 2025 data).
+- `resting_period`: minimum rest (hours) between charging and discharging, both ways; the power
+  may change freely within a charge or a discharge. Rounded up to whole periods.
 - `PerfectOptimizer` assumes *perfect foresight*: it is a **benchmark** (upper bound), not a
   realistic operation. The project goal (see the README Roadmap) is to reach algorithms without
   perfect foresight, price forecasting, more assets and European markets.
@@ -109,19 +127,70 @@ domain name (`"AFRR"`).
 
 ## Known state
 
-- `MFRR` is incomplete: it declares no indicators (`get_info` raises `NotImplementedError`) and
-  `Milp_MFRR` does not define `Market_output_*`. Do not use it until it is finished.
-- Datasets of one market can have different resolutions (e.g. `p_pmd` every 15 min and `e_pmd`
-  hourly before October 2025; aFRR band every 15 min and activated energy hourly in 2024). They
-  are not aligned yet: it belongs to the presolve stage in `.claude/TODO.md`.
+- `MFRR` (tertiary, P.O. 7.3) is modelled like the aFRR activations (user, 2026-11-13): shares
+  computed before optimizing (`activation_shares`, also used by `AFRR`), the model decides the
+  offer (`Offer_up/down`), only activated energy is paid (no band). ESIOS ids (no aliases in
+  `esios_request`, so `Market.indicator_ids` maps dataset -> numeric id): activated energy 675 up /
+  674 down (scheduled activation, only published when there is activation), reserve requirement
+  1788 / 1789 (MW, reference for the activation probability), price 677 up / 676 down until
+  `MFRR_MARI_START` (2024-12-09 23:00 UTC) and the single MARI price 2197 from it.
+- Activation types of the reserve markets (`activation_shares`, user definitions 2026-11-13):
+  probability = system activated energy / (reference volume x `dt`); `bin_prop` share = that
+  probability when drawn, `bin_max` share = 1 when drawn; `rand` share = uniform [0, 1) in every
+  period with system activation in that direction (reference not used). Never both directions in
+  one period: ties drawn 50/50 (`rand`) or towards the higher probability (`bin_*`).
+  Draws are reproducible (user, 2026-11-13): `AFRR(seed=...)` / `MFRR(seed=...)` default to
+  `DEFAULT_ACTIVATION_SEED` (42), each market on its own stream (`_activation_rng(seed, stream)`)
+  so aFRR and mFRR do not draw the same numbers; `seed=None` draws differently every time. The
+  seed is stored in the run inputs.
+- Reserve offered by all reserve markets together (aFRR band + mFRR offer) is limited by the grid
+  and by the assets (`PerfectOptimizer._add_reserve_limits`); each reserve `Milp_*` class names
+  its variables in `reserve_up` / `reserve_down`. The aFRR band has no grid cap of its own
+  (only the user's `max_up` / `max_down`): charging at 10 MW can back 20 MW of upward band.
+  Kept on purpose (user, 2026-11-13, checked against P.O. 7.2): band is assigned per provider,
+  not per programming unit, so a battery may cross zero (e.g. 10 MW down while selling 5) if
+  its consumption unit is enabled; the provider's enabled reserve ("reserva habilitada") is
+  modelled with the market's `max_up` / `max_down`, not with a plant parameter.
+- Grid connection (user, 2026-11-13): `P_export` / `P_import` are what the meter reads; they
+  are what the markets trade (`Σ Market_output = P_export - P_import`) and what `capacity_sell`
+  / `capacity_buy` limit (no efficiency on those limits). `System.efficiency` (transformer and
+  cells before the meter) lies between the meter and the modules, **both ways**: the meter reads
+  `efficiency x` what leaves the modules, and the modules get `efficiency x` what is imported.
+- Plant power limits at the meter (presetup, user 2026-11-13): `plant_max_sell[t] =
+  min(capacity_sell, efficiency x (battery power + PV[t]))`, `plant_max_buy = min(capacity_buy,
+  battery power / efficiency)` (0 without batteries, which replaced forcing `capacity_buy = 0`).
+  `P_import <= plant_max_buy`; the reserve unit limits use both; and the position accumulated
+  after each market in the fixed order `MARKET_ORDER` (day-ahead, intraday 1-3, aFRR, mFRR; not
+  the order of the user's list) stays within `[-plant_max_buy, plant_max_sell]`
+  (`_add_market_position_limits`): no selling more than the modules can deliver and buying it
+  back later. Simultaneous buy and sell inside one market is still allowed (postponed by the
+  user).
+- Curtailment (user, 2026-11-13): free in every period, owned by each generator
+  (`Milp_Photovoltaic.components`: `P_curtail_<name>[t]` in `[0, max(production, 0)]`,
+  `P_gen_<name>[t]` = production - curtailment enters the balance; no system-level excess
+  variable). The run stores `P_excess` (total) split in the results (`split_curtailment`, not a
+  model decision) into `P_excess_forced` = min(curtailed, available - capacity_sell /
+  efficiency): what does not fit through the connection, a sizing matter; and
+  `P_excess_voluntary` = the rest (negative prices, backing a downward band...). E.g. 20 MW
+  available, connection 10, all curtailed: 10 forced + 10 voluntary. The forced part ignores the
+  battery on purpose (its free room depends on the model's own decisions).
+- Intraday liquidity: `(P_sell + P_buy) x dt <= e_pmi` (traded energy in MWh).
+- The model is always quarter-hourly (user, 2026-11-13): `presetup.align_markets` puts every
+  dataset of the copies on one 15 min index spanning all datasets. Conversion by dataset kind
+  (`DATASET_KINDS`, by prefix): `p_` prices and `band_` / `ref_` powers are repeated, `e_`
+  energies are spread evenly; aFRR band prices (`p_afrr_up/down`, EUR/MW per period, no dt)
+  are spread too (`DATASET_KINDS_BY_NAME`). New datasets must follow those prefixes. Quarter-hours
+  a dataset does not publish are 0 with one warning (no market: ID3 only covers 12-24 h; no
+  activation; no volume; the 2025-04-28 blackout). Activation probabilities are clipped to
+  [0, 1] (0 without reference).
 - Known bugs are covered by tests marked `xfail(strict=True)`; when fixing one, remove its marker.
 - `.claude/ROADMAP.md` holds the user's work order (dashboard → TODO/esios_request → tests →
   optimizers + price forecasting → UI) and the later SaaS plan: read it when planning work.
   It also holds the **phase 4 design** (estimators, simulation loop with feedbacks, settlement;
   current vs target diagrams). That structure is not to be implemented before phase 4: current
   work is phases 1-3, then a first release (probably `0.2.0`), after which the repository goes private.
-- `.claude/TODO.md` holds analysed-but-postponed work (e.g. `PerfectOptimizer` is under-constrained:
-  aFRR band not limited by battery power). Read it before working on the optimizers.
+- `.claude/TODO.md` holds analysed-but-postponed work (e.g. the aFRR band guarantee: band
+  offered in rest mode or without SOC to deliver it). Read it before working on the optimizers.
 
 ## Tests
 

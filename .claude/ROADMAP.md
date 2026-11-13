@@ -6,7 +6,36 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
    (`.claude/dashboard/*.md`, `dashboard-builder` agent).
 2. **Simulators and data**: pending optimizer work (`.claude/TODO.md`) and the user's own
    `esios_request` library (done 2026-11-11: powersim uses `EsiosClient` from v1.4.0, which
-   fixed the cache; dataset alignment is still pending, see the presolve stage in `TODO.md`).
+   fixed the cache). Status on 2026-11-13 (details in `CLAUDE.md` "Known state"):
+
+   Done:
+   - Batteries: `resting_period` (only between charging and discharging), `rsoc` with a
+     mandatory minimum power, bug fixes (`soc_min`, `rsoc[:2]`, mode names), parameter checks
+     in the constructors (impossible values and empty / unreachable SOC ranges fail; cycle
+     limits out of order and `min_power_output` without `rsoc` warn).
+   - Markets: `MFRR` (download with numeric ids, MARI switch, `Milp_MFRR`), `rand`
+     activation, activation probability with `dt` and clipped to [0, 1], reproducible draws
+     (`seed`, default 42), intraday liquidity with `dt`, aFRR band settlement without `dt`
+     confirmed (P.O. 14.4), band per provider allowed to cross zero (P.O. 7.2).
+   - Model: reserve limits shared by aFRR and mFRR, meter-side grid connection with the
+     system efficiency both ways, plant power limits, cumulative market position in a fixed
+     clearing order, free PV curtailment split into forced and voluntary.
+   - Presetup (`PerfectOptimizer._presetup()` + `presetup.py`): always quarter-hourly, datasets
+     converted by kind, range = union of datasets, unpublished quarter-hours = 0 with a warning.
+   - Runs: `SCHEMA_VERSION` 2, indicators task version 6; 2025 batch of 12 cases
+     (`batch-2026-11-13`).
+
+   Pending:
+   - **Keep restricting aFRR for more realistic results** (user, 2026-11-13): with perfect
+     foresight of the activations the model offers band it could not deliver. Proposal in
+     `TODO.md` ("aFRR band guarantee"): no band in rest mode or inside the resting window, and
+     enough SOC to deliver the full band if activated (aFRR + mFRR).
+   - Presetup: report of what it adjusted (store it in the run? Developer tab), grid-access and
+     partial-year warnings (partial year: postponed by the user).
+   - Compare the `max_cycles_day` definition of the model and the dashboard.
+   - Dashboard: show forced vs voluntary curtailment (Sandbox first).
+   - Simultaneous buy and sell inside one market (postponed by the user).
+   - mFRR aliases in `esios_request` (user), then drop `MFRR.indicator_ids`.
 3. **Tests**: improve coverage and fixtures (real data snapshots under `tests/data/`).
 
    **Milestone: first release, probably `0.2.0`** (user decision, 2026-11-13;
@@ -248,7 +277,7 @@ that can be settled with real prices and fully estimated / long-term ones (user 
   perfect-foresight revenue (the "TBn capture %" discarded in the dashboard becomes meaningful).
 
 Already needed by phases 2-3, so done **before** the release: the xfail bugs (among them
-`PerfectOptimizer` forwarding `**kwargs`) and the presolve stage with datasets aligned to one
+`PerfectOptimizer` forwarding `**kwargs`) and the presetup stage with datasets aligned to one
 index and resolution (`TODO.md`); estimators need regular series.
 
 ### Order inside phase 4

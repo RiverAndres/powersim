@@ -3,11 +3,11 @@
 Pending work that was analysed but deliberately postponed. Known bugs with a reproducing test
 are tracked as `xfail(strict=True)` tests in `tests/`, not here.
 
-## Simulation: "presolve" stage (user idea, 2026-11-09)
+## Simulation: "presetup" stage (user idea, 2026-11-09; renamed 2026-11-13)
 
 **Idea.** Most errors seen in the saved runs are not about the engine or its constraints (those
 follow internal or regulatory criteria). They come from inputs that do not make sense together.
-A presolve step (function or class) that runs before the simulation would fix most of them.
+A presetup step (function or class) that runs before the simulation would fix most of them.
 It would have two moments:
 1. **Before building the model**: on the domain objects (system, modules, markets, data).
 2. **Before or after the solver's initial declarations**: on the built model (Params / bounds),
@@ -15,21 +15,33 @@ It would have two moments:
 
 Like the optimizer, it works on the converted copies, so **the user's objects are never
 modified**. Every adjustment or rejection is reported (log / list stored in the run), never
-silent, so the dashboard (Developer tab) can show what presolve changed.
+silent, so the dashboard (Developer tab) can show what presetup changed.
+
+**Status (2026-11-13).** Reusable functions in `powersim/optimizers/presetup.py`, composed by
+`PerfectOptimizer._presetup()` at the start of `solve()` (a second stage on the built model is
+not needed for now). Done: dataset alignment (always 15 min, unpublished quarter-hours = 0 with
+a warning), PV aligned to the model index, plant power limits (`PowerLimits`, used for the
+cumulative market position, the import limit and the reserve unit limits), fixed market
+clearing order. Module parameter coherence is done in the constructors instead (`Battery`,
+`System`, `Photovoltaic`: impossible values and empty / unreachable SOC ranges raise; cycle
+limits out of order and `min_power_output` without `rsoc` warn). Reserve caps against the plant
+are model constraints (`_add_reserve_limits`); MFRR downloads work. Decided by the user:
+`capacity_buy = 0` leaving markets unusable is consistent, no warning; partial-year warning
+postponed. Still open: the report of what presetup changed.
 
 **Candidates** (from the limit-case runs and the known bugs):
 - **Reserve market caps against the plant.** Limit `max_up` / `max_down` to what the assets can
   back: battery power + PV peak for up, battery power (+ PV output) for down. For a plant
   without assets, drop the reserve market or reject it. Evidence: the "None" run earns 451 k€
   of band with nothing behind it (see the aFRR section below). This complements the
-  per-period constraint proposed there: presolve removes the obvious cases, the constraint
+  per-period constraint proposed there: presetup removes the obvious cases, the constraint
   handles the hourly PV availability.
 - **Grid access vs markets.** `capacity_buy = 0` disables buying, grid charging and downward
   bands that need import. Warn when a market cannot be used at all.
 - **Modules vs access.** Battery power above the access, or a PV peak far above it: warn (it is
   a sizing choice, not an error).
 - **Market data coherence.** All datasets on the same index and resolution, no gaps; activation
-  shares (`e_act_*`) within 0-1; reject markets that are incomplete (`MFRR`) with a clear
+  shares (`e_act_*`) within 0-1; reject markets that cannot be downloaded yet (`MFRR`) with a clear
   message instead of failing inside the model.
 - **Module parameters.** Consistent and actually used: `rsoc` bounds, `dod`, `soc_initial`
   within the usable range, `max_cycles_day` > 0 (several are xfail bugs today).
@@ -37,12 +49,13 @@ silent, so the dashboard (Developer tab) can show what presolve changed.
   partial year (see `max_cycles_day` below).
 
 **Open questions:**
-- Where does it live? Likely `powersim/optimizers/presolve.py`, with generic checks plus
-  optimizer-specific hooks (`Optimizer.presolve()` called in `solve()` before
-  `_model_setup()`, and a second hook after it).
+- Where does it live? Decided: reusable functions in `powersim/optimizers/presetup.py`, composed
+  by each optimizer in its own internal method (`PerfectOptimizer._presetup()`, called first in
+  `solve()`), since not every optimizer needs the same presetup; a second stage after
+  `_model_setup()` is not needed for now.
 - Adjust or reject? Proposal: adjust and report when the intent is clear (cap a band), reject
   when it is not (incomplete market).
-- Does the presolve report go into the run? It would mean a new JSON file, so bump
+- Does the presetup report go into the run? It would mean a new JSON file, so bump
   `SCHEMA_VERSION`.
 
 ## Optimizers: review `PerfectOptimizer` constraints
@@ -51,47 +64,42 @@ silent, so the dashboard (Developer tab) can show what presolve changed.
 feasible period by period but not admissible in the market. To be revisited as a whole when
 working on the optimizers in detail.
 
-### aFRR band limited by unit capability (not only by grid capacity)
+### aFRR band limited by unit capability (done 2026-11-13)
 
-**Problem.** `Band_up` / `Band_down` are only limited by the grid connection
-(`capacity_sell` / `capacity_buy`) and by what the energy markets already use
-(`Total_power_pre_allocated`). Nothing links them to the battery power.
+Solved by `PerfectOptimizer._add_reserve_limits` (aFRR band + mFRR offer limited by the grid and
+by the plant power limits of the presetup) and the cumulative market position limits. The plant
+without assets now earns 0 (2025 batch). Band crossing zero (e.g. 10 MW down while selling 5) is
+kept on purpose: band is assigned per provider (P.O. 7.2); the enabled reserve is `max_up` /
+`max_down` of the market.
 
-Example: grid 10 MW, battery 10 MWh / 2.5 MW, band price 50 €/MW.
-- Hours without activation: it offers 10 MW of band and collects 4x the band revenue the
-  battery could really back.
-- Hours with full activation (`bin_max`): it must deliver `P_up` = 10 MW but only discharges
-  2.5 MW. It closes the balance by **buying 7.5 MW in day-ahead**, a schedule the battery could
-  not execute on its own (it only works because the activation is known in advance).
+### aFRR band guarantee: more realistic reserve results (pending, phase 2)
 
-Market rule: the band offered cannot exceed what the unit could deliver if fully activated,
-whether or not it is finally activated.
+**Problem (user, 2026-11-13).** With perfect foresight of the activations the model offers band
+in periods it knows will not be activated, even when the battery could not deliver it: in rest
+mode, inside a `resting_period` window (delivering it would need a direction change), or without
+the energy (SOC) to sustain it. The 2025 batch earns 60-88 % of the revenue from aFRR.
 
-**Proposal** (linear, no binaries):
+**Proposal** (rule: the band offered must be deliverable if fully activated, whether or not it
+is activated), per battery `b` and period `t`:
 
 ```
-Band_up[t]   <= sum(Pmax_bat) + generation[t] - Total_power_pre_allocated[t]
-Band_down[t] <= sum(Pmax_bat)                 + Total_power_pre_allocated[t]
-# optional: energy-market schedule executable on its own
--sum(Pmax_bat) <= Total_power_pre_allocated[t] <= sum(Pmax_bat) + generation[t]
+# A. compatible with the battery mode (needs the mode binaries charge / discharge / rest)
+Band_up_b[t]   <= P_charge_b[t]    + Pmax_b * discharge_b[t]
+Band_down_b[t] <= P_discharge_b[t] + Pmax_b * charge_b[t]
+# B. energy to sustain the full band during the period (linear)
+(P_discharge_b[t] + Band_up_b[t]) * dt / sqrt(rte) <= (SOC_b[t-1] - SOC_min_b) * Cap_b
+(P_charge_b[t] + Band_down_b[t]) * dt * sqrt(rte)  <= (SOC_max_b - SOC_b[t-1]) * Cap_b
+# C. split the system band per battery (sum_b = reserve of aFRR + mFRR); PV backs down band by
+#    curtailing, up band only with the PV curtailed in that period
 ```
 
-Open questions:
-- Whether to add the third constraint, or accept that advantage of perfect foresight.
-- How `System.efficiency` enters (today it is only applied to export).
+A in rest mode gives 0 band; the existing `resting_period` constraints then forbid band that
+would need a direction change. Open questions: A only when the battery already has mode binaries
+(cycle limits, `rsoc`, `resting_period`) and B always?; include mFRR (same problem). B replaces
+the current rule "do not reserve energy for activations" in `CLAUDE.md`: update it then.
 
-**Not to do:** reserve energy (SOC) for activations. Activations are predefined inputs and the
-perfect-foresight model already guarantees they are met.
-
-**Evidence in saved runs (2026-11-09, limit-case runs, Developer tab "Reserve band backed by
-the assets"):** a plant **without assets** (5 MW export, 0 MW import, DA + ID + aFRR) earns
-550 k€ in 305 days: 451 k€ of up band with nothing behind it, plus energy "sold" in DA/ID
-(1,544 MWh) and cancelled by downward activations (P_down follows Band_up, the known xfail
-bug), so the export is 0. PV-only with aFRR: band above PV output in 68 % of band periods
-(nights).
-
-**First step when implementing:** a test with the example above (2.5 MW battery, 10 MW grid)
-that shows the band exceeding the battery power.
+**First step when implementing:** a test with a battery in rest mode and an aFRR market with no
+activation that shows band offered today.
 
 ### `max_cycles_day` exceeded in long runs (low priority)
 
@@ -105,21 +113,41 @@ differently (charged energy, RTE, SOC-based, a window not aligned to calendar da
 or the `max_cycles_day` constraint does not bind as intended.
 
 **Finding (2026-11-13, code read only, not checked against the saved runs):** the definitions
-differ. `Milp_Battery` counts cycles from the net SOC change between periods
-(`cycles[t] >= |SOC[t] - SOC[t-1]| / 2`, `milp_modules.py`), not from the energy charged or
-discharged. Simultaneous charge and discharge (allowed on purpose in the base model) leaves the
-SOC unchanged, so it uses **zero cycles** in the model while it adds discharged energy to the
-dashboard count. This may explain part of the days above the limit.
+differ. `Milp_Battery` counts cycles from the SOC change between periods
+(`cycles[t] >= |SOC[t] - SOC[t-1]| / 2`, `milp_modules.py`): half of the SOC moved when charging
+plus half when discharging, after the `sqrt(rte)` losses, and `cycles` is 0 in the first period.
+The dashboard counts the whole discharged energy over the capacity. Those differ by day
+(e.g. a day that discharges energy charged the day before counts more in the dashboard).
 
-It also means the cycle limit does not restrain simultaneous charge/discharge. With a full
-battery and negative prices that operation is profitable (it is paid for the energy lost in the
-round-trip efficiency), but the margin is small (e.g. 10 MW, 85 % RTE, -5 €/MWh: about 7.5 €/h),
-so the user does not consider it a real problem for now (2026-11-13).
+Correction (same day): simultaneous charge and discharge is **not** the cause in these runs.
+`_additional_components` always adds the mode exclusivity (`mode_of_operation_check`,
+`charge_mode`, `discharge_mode`) whenever the battery has a cycle limit, `rsoc` or
+`resting_period`, so a battery with `max_cycles_day` (every saved run) cannot charge and
+discharge at the same time. Simultaneity is only possible for batteries without any of those
+parameters (where there is no cycle limit anyway).
 
-**Possible fix, no binaries:** count cycles from charged and discharged energy instead of net
-SOC (still linear); the limit would then also penalise simultaneity.
+**Possible fix, no binaries:** count cycles from charged and discharged energy instead of the
+SOC change (still linear), and use the same definition in the dashboard.
 
-**First step:** compute both definitions from a saved run and check whether the days above the
-limit coincide with periods of simultaneous charge and discharge. Then either align the
+**First step:** compute both definitions from a saved run and check whether they explain the
+days above the limit. Then either align the
 dashboard check with the model (and document the definition) or change the model as above, with
 a failing test on a small synthetic case first.
+
+## Simulation batch (user spec, 2026-11-13; done: 12 runs tagged `batch-2026-11-13`)
+
+Delete every saved run in `runs/` first, then simulate the whole of 2025 with:
+
+- System: capacity_buy 5, capacity_sell 5, efficiency 0.98.
+- Battery: 5 MW, 2 h (10 MWh) or 4 h (20 MWh), rte 0.9, max_cycles_day 2,
+  max_cycles_day_yearly_avg 1.5.
+- PV: 6 MW, lat 41, lon -0.5.
+
+| # | System | Markets |
+|---|---|---|
+| 1-5 | empty / BESS 2 h / BESS 4 h / PV + BESS 2 h / PV + BESS 4 h | DA |
+| 6-10 | same five systems | DA + ID1 + aFRR |
+| 11 | PV + BESS 2 h | all current markets (DA, ID1-3, aFRR, mFRR) |
+| 12 | BESS 4 h, rsoc 0.3-0.5, resting_period 0.5 h | DA + aFRR |
+
+aFRR / mFRR with `act="bin_prop"`, no `max_up` / `max_down`. Case 12: DA + aFRR.

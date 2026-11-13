@@ -33,7 +33,7 @@ Assets are grouped in a `System` that also defines the grid access capacity (buy
 | Day-ahead | Day-ahead wholesale auction market |
 | Intraday 1, 2 and 3 | Intraday auctions |
 | aFRR | Secondary regulation |
-| mFRR | Tertiary regulation |
+| mFRR | Tertiary regulation (only the activated energy is paid) |
 
 Market data is retrieved from ESIOS (Red Eléctrica de España) with a personal ESIOS token, through the [esios_request](https://github.com/RiverAndres/esios_request) library.
 
@@ -190,9 +190,9 @@ debug mode with auto-reload). Stop it with `Ctrl+C`.
 
 | Parameter | Description |
 |---|---|
-| `capacity_buy` | Access capacity to buy from the grid (MW) |
-| `capacity_sell` | Access capacity to sell to the grid (MW) |
-| `efficiency` | System efficiency |
+| `capacity_buy` | Access capacity to buy from the grid, at the meter (MW) |
+| `capacity_sell` | Access capacity to sell to the grid, at the meter (MW) |
+| `efficiency` | Efficiency between the meter and the modules (transformer, cells), applied when exporting and when importing, in (0, 1] |
 
 Modules are added with `system.add_module(module)`. Batteries are stored in `system.batteries` and photovoltaic plants in `system.generators`.
 
@@ -211,10 +211,12 @@ Modules are added with `system.add_module(module)`. Batteries are stored in `sys
 | `max_cycles_day_yearly_avg` | Maximum cycles per day, yearly average |
 | `rsoc` | Allowed range for the average SOC during rest periods, computed monthly or yearly |
 | `resting_period` | Minimum rest period (hours) between charging and discharging periods |
-| `min_power_output` | Minimum power output (default `0.1`) |
+| `min_power_output` | Minimum power (MW) while charging or discharging. Only applied, and then mandatory, with `rsoc`; default 5 % of the battery power |
 | `name` | Battery name (generated from its parameters if omitted) |
 
 The maximum power output is derived as `capacity * c_rate`.
+
+Parameters are checked when the battery is created: impossible values (negative capacity, fractions outside 0-1...) and incoherent SOC settings (`soc_initial` outside `[1 - dod, soc_max]`, an empty SOC range, an `rsoc` range outside it) raise `ValueError`. Cycle limits out of order (daily ≥ monthly average ≥ yearly average) and `min_power_output` without `rsoc` give a warning.
 
 ### Markets
 
@@ -237,6 +239,20 @@ with EsiosClient(use_cache=True) as client:
 ```
 
 Each dataset is a DataFrame indexed by time (UTC) with a `value` column and one row per instant. Prices are the ones of the Spanish zone. If ESIOS returns no data for a dataset, or several values per instant, `get_info` raises `MarketDataError` instead of continuing with unusable data. Before 2024-11-19 23:00 UTC the aFRR band had a single price, which `AFRR` uses for both directions.
+
+#### Reserve markets (aFRR, mFRR)
+
+`AFRR(max_up=None, max_down=None, act=None, seed=42)` and `MFRR(...)` take the same parameters:
+
+| Parameter | Description |
+|---|---|
+| `max_up` / `max_down` | Cap on the band (aFRR) or offer (mFRR) in each direction (MW), e.g. the reserve enabled for the plant |
+| `act` | How the activations are computed before optimizing: `None` (no activation), `"bin_prop"`, `"bin_max"` or `"rand"` (see below) |
+| `seed` | Seed of the random draws (default `42`): the same simulation always draws the same activations. `None` draws differently every time |
+
+The activation probability in a period is the system activated energy over the reference volume × the period length (band for aFRR, reserve requirement for mFRR). With `"bin_prop"` the share of the offer activated is that probability when the draw activates it; with `"bin_max"` it is 1. With `"rand"` the share is uniform in [0, 1) in every period where the system was activated in that direction. Only one direction is activated per period. aFRR pays the band (€/MW per period) and the activated energy; mFRR only the activated energy (from 2024-12-09 23:00 UTC at the single MARI price).
+
+The model always works on quarter-hour periods: hourly data is converted (prices and powers repeated, energies spread over the four quarters) and quarter-hours a market does not publish count as 0, with a warning.
 
 ### Optimizers
 
