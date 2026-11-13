@@ -57,7 +57,6 @@ def test_power_is_limited_by_c_rate():
     assert pyo.value(model.objective) == pytest.approx((100 - 10) * 5, abs=TOL)
 
 
-@pytest.mark.xfail(strict=True, reason="Battery.dod is not used: no lower SOC bound")
 def test_dod_sets_a_lower_soc_bound():
     battery = Battery(capacity=10, rte=1.0, c_rate=1, dod=0.8, soc_initial=0.5, name="b")
     model = solve([100] * 4, battery)

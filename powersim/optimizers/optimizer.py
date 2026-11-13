@@ -3,7 +3,9 @@ from ..markets.markets import Market
 
 
 class Optimizer:
-    """Common parameters + migration. Childs add their own __init__."""
+    """Common parameters + migration. Childs add their own __init__ and, if they need it, their
+    own presetup (built from the functions of ``presetup.py``): it is not common to every
+    optimizer."""
 
     system_class = System
     market_map = {}

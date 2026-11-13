@@ -199,7 +199,7 @@ def _indicators(run) -> Derived:
 
 
 # Bump when any formula in powersim/runs/indicators.py changes.
-INDICATORS_TASK = register(PostSolveTask("indicators", version=4, compute=_indicators))
+INDICATORS_TASK = register(PostSolveTask("indicators", version=6, compute=_indicators))
 
 
 # ---------------------------------------------------------------------- CLI

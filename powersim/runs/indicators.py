@@ -426,8 +426,8 @@ def temporal_stability(data: pd.DataFrame) -> Indicator:
 def grid_use(inputs: dict, data: pd.DataFrame, bin_size: float = 5.0) -> Indicator:
     """Indicator 7: use of the grid connection.
 
-    Export is measured after the system ``efficiency``, so the effective export limit is
-    capacity_sell × efficiency (MW); the import limit is capacity_buy (MW). Net POI power =
+    Export and import are read at the meter, the side ``capacity_sell`` / ``capacity_buy``
+    limit (MW, no efficiency). Net POI power =
     export − import, as % of the export limit when exporting and of the import limit when
     importing (negative). Time at a limit = share of time with export (import) ≥ 99 % of its
     limit; idle = |net| < 1 % of its limit; POI capacity factor = exported energy / (export
@@ -444,7 +444,7 @@ def grid_use(inputs: dict, data: pd.DataFrame, bin_size: float = 5.0) -> Indicat
     if not capacity_sell or "P_system_export" not in data:
         return unavailable("No grid export capacity in this run.")
     efficiency = system.get("efficiency") or 1.0
-    export_limit = capacity_sell * efficiency
+    export_limit = capacity_sell
     dt = period_hours(data.index)
     export = _magnitude(data, "P_system_export")
     imported = _magnitude(data, "P_system_import")
@@ -640,17 +640,20 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
     operation, to answer "is the plant well sized?" without re-simulating. Each signal is
     computed only when the run has what it needs; missing ones are absent or None.
 
-    Grid connection (export limit = capacity_sell × efficiency, as in :func:`grid_use`):
+    Grid connection (export limit = capacity_sell at the meter, as in :func:`grid_use`):
 
     - ``export_p99``: 99th percentile (time-weighted) of export / export limit (fraction);
       well below 1 means the connection is never close to full.
     - ``limit_price_premium``: mean energy price while exporting at ≥ 99 % of the limit minus
       the mean price while exporting (€/MWh); > 0 means the limit binds in valuable hours.
-    - ``curtailed_mwh``: Σ ``P_excess`` × dt (PV above the connection that was neither stored
-      nor exported) and ``curtailed_value``: that energy at max(price, 0) (€).
+    - ``curtailed_mwh``: Σ ``P_excess`` × dt (all PV left unused) and ``curtailed_value``: that
+      energy at max(price, 0) (€). Split into ``curtailed_forced_mwh`` (above what the
+      connection can take: sizing) and ``curtailed_voluntary_mwh`` (curtailed by decision:
+      negative prices, downward band...), when the run stores the split (None otherwise).
     - ``export_limit`` (MW) against ``plant_max_export`` = (battery power + PV peak) ×
       efficiency (MW), ``import_limit`` = capacity_buy against ``plant_max_import`` = battery
-      power (MW): the connection can only be the bottleneck where the plant can exceed it.
+      power / efficiency (MW, what the meter reads when the batteries charge at full power):
+      the connection can only be the bottleneck where the plant can exceed it.
 
     Battery power (MW):
 
@@ -721,12 +724,12 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
     efficiency = system.get("efficiency") or 1.0
     peak = sum(g.get("peak_power") or 0 for g in inputs.get("generators", []))
     if capacity_sell and "P_system_export" in data:
-        limit = capacity_sell * efficiency
+        limit = capacity_sell
         kpis["export_limit"] = float(limit)
         kpis["plant_max_export"] = float(((ratings["power"] or 0) + peak) * efficiency)
         if system.get("capacity_buy"):
             kpis["import_limit"] = float(system["capacity_buy"])
-            kpis["plant_max_import"] = float(ratings["power"] or 0)
+            kpis["plant_max_import"] = float((ratings["power"] or 0) / efficiency)
         kpis["export_p99"] = _weighted_quantile(export / limit, dt, 0.99)
         at_limit = export >= LIMIT_SHARE * limit
         time_masks["export_limit"] = at_limit
@@ -744,6 +747,11 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
     kpis["curtailed_value"] = (
         float((excess * price.clip(lower=0)).sum()) if price is not None else None
     )
+    for kind in ("forced", "voluntary"):
+        column = f"P_excess_{kind}"
+        kpis[f"curtailed_{kind}_mwh"] = (
+            float((_magnitude(data, column) * dt).sum()) if column in data else None
+        )
 
     # Battery
     power, capacity = ratings["power"], ratings["capacity"]

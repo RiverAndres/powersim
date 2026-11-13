@@ -7,9 +7,36 @@ from ...assets.modules import Battery, Photovoltaic, System
 
 
 class Milp_Photovoltaic(Photovoltaic):
-    def results(self):
+    """PV with curtailment: in every period the model may leave part (or all) of the available
+    production unused, ``0 <= P_curtail_{name}[t] <= max(production[t], 0)``. Only the used
+    generation ``P_gen_{name}[t] = production[t] - P_curtail_{name}[t]`` enters the balance.
+    Negative production (night consumption of the plant) cannot be curtailed."""
+
+    def components(self, model: pyo.ConcreteModel):
+        name = self.name
+        production = self.production["power"].astype(float).to_dict()  # aligned by presetup
+
+        model.add_component(f"P_curtail_{name}", pyo.Var(model.T, domain=pyo.NonNegativeReals))
+        curtail = getattr(model, f"P_curtail_{name}")
+        model.add_component(
+            f"curtail_limit_{name}",
+            pyo.Constraint(model.T, rule=lambda m, t: curtail[t] <= max(production[t], 0.0)),
+        )
+        model.add_component(
+            f"P_gen_{name}",
+            pyo.Expression(model.T, rule=lambda m, t: production[t] - curtail[t]),
+        )
+
+    def output(self, model: pyo.ConcreteModel, t):
+        """Generation used in period ``t`` (production minus curtailment), modules side (MW)."""
+        return getattr(model, f"P_gen_{self.name}")[t]
+
+    def results(self, model: pyo.ConcreteModel) -> pd.DataFrame:
+        """``P_gen``: available production; ``P_curtail``: the part left unused (MW)."""
         df = self.production.copy()
         df = df.rename(columns={"power": "P_gen"})
+        curtail = getattr(model, f"P_curtail_{self.name}")
+        df["P_curtail"] = [pyo.value(curtail[t]) for t in df.index]
 
         return df
 
@@ -45,6 +72,12 @@ class Milp_Battery(Battery):
             pyo.Constraint(model.T, rule=lambda m, t: m.SOC[name, t] <= self.soc_max),
         )
 
+        # Depth of discharge: at least 1 - dod of the capacity always stays in the battery.
+        model.add_component(
+            f"soc_min_limit_{name}",
+            pyo.Constraint(model.T, rule=lambda m, t: m.SOC[name, t] >= 1 - self.dod),
+        )
+
         model.add_component(
             f"charge_limit_{name}",
             pyo.Constraint(model.T, rule=lambda m, t: m.P_charge[name, t] <= self.max_power_output),
@@ -70,35 +103,32 @@ class Milp_Battery(Battery):
             f"mode_of_operation_check_{name}", pyo.Constraint(model.T, rule=mode_of_operation_check)
         )
 
-        def discharge_mode(m, t):
-            return m.P_charge[name, t] <= self.max_power_output * m.charge[name, t]
-
-        model.add_component(f"discharge_mode_{name}", pyo.Constraint(model.T, rule=discharge_mode))
-
         def charge_mode(m, t):
-            return m.P_discharge[name, t] <= self.max_power_output * m.discharge[name, t]
+            return m.P_charge[name, t] <= self.max_power_output * m.charge[name, t]
 
         model.add_component(f"charge_mode_{name}", pyo.Constraint(model.T, rule=charge_mode))
 
-        def min_charge_allowed(m, t):
-            return m.P_charge[name, t] >= self.min_power_output * m.charge[name, t]
+        def discharge_mode(m, t):
+            return m.P_discharge[name, t] <= self.max_power_output * m.discharge[name, t]
 
-        # model.add_component(
-        #     f"min_charge_allowed_{b}",
-        #     pyo.Constraint(
-        #         model.T, rule = min_charge_allowed
-        #     )
-        # )
+        model.add_component(f"discharge_mode_{name}", pyo.Constraint(model.T, rule=discharge_mode))
 
-        def min_discharge_allowed(m, t):
-            return m.P_discharge[name, t] >= self.min_power_output * m.discharge[name, t]
+        # Minimum power, mandatory with rsoc: rsoc only counts periods in rest mode, so an idle
+        # period must be a rest period (not "charging at 0 MW").
+        if self.rsoc:
 
-        # model.add_component(
-        #     f"min_discharge_allowed_{b}",
-        #     pyo.Constraint(
-        #         model.T, rule = min_discharge_allowed
-        #     )
-        # )
+            def min_charge_allowed(m, t):
+                return m.P_charge[name, t] >= self.min_power_output * m.charge[name, t]
+
+            def min_discharge_allowed(m, t):
+                return m.P_discharge[name, t] >= self.min_power_output * m.discharge[name, t]
+
+            model.add_component(
+                f"min_charge_allowed_{name}", pyo.Constraint(model.T, rule=min_charge_allowed)
+            )
+            model.add_component(
+                f"min_discharge_allowed_{name}", pyo.Constraint(model.T, rule=min_discharge_allowed)
+            )
 
         # limitacion de ciclado anual/mensual promedio y ciclo diario máximo
         if self.max_cycles_day or self.max_cycles_day_monthly_avg or self.max_cycles_day_yearly_avg:
@@ -163,8 +193,8 @@ class Milp_Battery(Battery):
 
         # limitacion de rsoc anual o mensual.
         if self.rsoc:
-            rsoc_min = min(self.rsoc[:1])
-            rsoc_max = max(self.rsoc[:1])
+            rsoc_min = min(self.rsoc[:2])
+            rsoc_max = max(self.rsoc[:2])
 
             model.add_component(
                 f"rsoc_upper_absolute_bound_{name}",
@@ -238,82 +268,26 @@ class Milp_Battery(Battery):
                     f"rsoc_max_{name}", pyo.Constraint(month, rule=rsoc_max_calculation)
                 )
 
-        # Seccion especifica para forzar tiempo de reposo
-
+        # Minimum rest between charging and discharging (both ways). Only a change of direction
+        # needs the rest: the power may change freely while charging or discharging, and stopping
+        # and charging again needs no rest. Periods are whole, so the rest is rounded up to them.
         if self.resting_period:
-            model.add_component(f"Switch_{name}", pyo.Var(model.T, domain=pyo.Binary))
+            rest = pd.Timedelta(hours=self.resting_period)
+            times = list(model.T)
+            pairs = []  # (earlier, later): an earlier period ending less than `rest` before later
+            for i, later in enumerate(times):
+                j = i - 1
+                while j >= 0 and times[j] + pd.Timedelta(hours=pyo.value(model.dt[times[j]])) > (
+                    later - rest
+                ):
+                    pairs.append((times[j], later))
+                    j -= 1
 
-            def switch_on_at_rest_state(
-                m, t
-            ):  # switch on when changing from charge/discharge to rest
-                if t == model.T.first():
-                    return pyo.Constraint.Skip
-
-                t_prev = m.T.prev(t)
-                return (
-                    getattr(model, f"Switch_{name}")[t]
-                    >= m.charge[name, t_prev]
-                    + m.discharge[name, t_prev]
-                    - m.charge[name, t]
-                    - m.discharge[name, t]
-                )
-
-            model.add_component(
-                f"switch_on_at_rest_state_{name}",
-                pyo.Constraint(model.T, rule=switch_on_at_rest_state),
-            )
-
-            def switch_at_charge_change(m, t):  # switch on when changing from charge to discharge
-                if t == model.T.first():
-                    return pyo.Constraint.Skip
-
-                t_prev = m.T.prev(t)
-                return (
-                    getattr(model, f"Switch_{name}")[t]
-                    >= m.charge[name, t_prev] + m.discharge[name, t] - 1
-                )
-
-            model.add_component(
-                f"switch_at_charge_change_{name}",
-                pyo.Constraint(model.T, rule=switch_at_charge_change),
-            )
-
-            def switch_at_discharge_change(
-                m, t
-            ):  # switch on when changing from charge to discharge
-                if t == model.T.first():
-                    return pyo.Constraint.Skip
-
-                t_prev = m.T.prev(t)
-                return (
-                    getattr(model, f"Switch_{name}")[t]
-                    >= m.discharge[name, t_prev] + m.charge[name, t] - 1
-                )
-
-            model.add_component(
-                f"switch_at_discharge_change_{name}",
-                pyo.Constraint(model.T, rule=switch_at_discharge_change),
-            )
-
-            def min_resting_period(m, t):
-                total_elapsed_time = 0
-                current_rest_time = 0
-
-                for tp in m.T.atleast(t):
-                    total_elapsed_time += m.dt[tp]
-                    current_rest_time += m.rest[name, tp] * m.dt[tp]
-
-                    if total_elapsed_time >= self.resting_period:
-                        break
-
-                    return (
-                        current_rest_time
-                        >= self.resting_period * getattr(model, f"Switch_{name}")[t]
-                    )
-
-            model.add_component(
-                f"min_resting_period_{name}", pyo.Constraint(model.T, rule=min_resting_period)
-            )
+            constraints = pyo.ConstraintList()
+            model.add_component(f"resting_period_{name}", constraints)
+            for earlier, later in pairs:
+                constraints.add(model.charge[name, earlier] + model.discharge[name, later] <= 1)
+                constraints.add(model.discharge[name, earlier] + model.charge[name, later] <= 1)
 
     def components(self, model: pyo.ConcreteModel):
         components = [
@@ -369,11 +343,41 @@ class Milp_System(System):
                     "time": t,
                     "P_grid_import": pyo.value(model.P_import[t]),
                     "P_grid_export": pyo.value(model.P_export[t]),
-                    "P_excess": pyo.value(model.P_excess[t]),
                     "dt": pyo.value(model.dt[t]),
                 }
             )
 
         df = pd.DataFrame(records).set_index("time").sort_index()
+        df["P_excess"] = 0.0
+        available = pd.Series(0.0, index=df.index)
+        for generator in self.generators:
+            generator_results = generator.results(model)
+            df["P_excess"] += generator_results["P_curtail"]
+            available += generator_results["P_gen"].clip(lower=0)
+        forced, voluntary = split_curtailment(
+            df["P_excess"], available, self.capacity_sell / self.efficiency
+        )
+        df["P_excess_forced"] = forced
+        df["P_excess_voluntary"] = voluntary
 
         return df
+
+
+def split_curtailment(
+    curtailed: pd.Series, available: pd.Series, exportable: float
+) -> tuple[pd.Series, pd.Series]:
+    """Split the curtailed power (modules side, MW) into forced and voluntary.
+
+    - Forced: the part of the available production above what the connection can take
+      (``exportable = capacity_sell / efficiency``), up to what was actually curtailed. It is
+      what any plant with this connection would have to curtail without storage: a sizing
+      matter.
+    - Voluntary: the rest, curtailed by decision (negative price, backing a downward band...).
+
+    E.g. 20 MW available, connection for 10, everything curtailed for a negative price:
+    10 forced + 10 voluntary. With a battery the forced part is the same (the battery may store
+    some of it; then less is curtailed and the forced part is capped by what was curtailed).
+    """
+    above_connection = (available - exportable).clip(lower=0)
+    forced = pd.concat([curtailed, above_connection], axis=1).min(axis=1)
+    return forced, curtailed - forced

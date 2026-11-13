@@ -28,7 +28,9 @@ class SimulationResult:
         self.metadata = metadata or {}
 
         self.operation_storage_list = [b.results(self.simulation) for b in self.system.batteries]
-        self.operation_generation_list = [g.results() for g in self.system.generators]
+        self.operation_generation_list = [
+            g.results(self.simulation) for g in self.system.generators
+        ]
         self.operation_system = self.system.results(self.simulation)
 
         # self.operation_system: df that contains timeseries of the operation of the system.
@@ -36,9 +38,8 @@ class SimulationResult:
             self.operation_system["P_grid_export"] - self.operation_system["P_grid_import"]
         )
         self.operation_system["P_grid_import"] = system_output.clip(upper=0)
-        self.operation_system["P_grid_export"] = (
-            system_output.clip(lower=0) * self.system.efficiency
-        )
+        # Already read at the meter (after System.efficiency), like the import.
+        self.operation_system["P_grid_export"] = system_output.clip(lower=0)
         self.operation_system["E_grid_buy"] = (
             self.operation_system["P_grid_import"] * self.operation_system["dt"]
         )
@@ -125,6 +126,30 @@ class SimulationResult:
                     + self.operation_market[f"B_act_up_{name}"]
                     + self.operation_market[f"B_act_down_{name}"]
                 )
+            elif name == "MFRR":
+                for column in ("p_act_up", "p_act_down", "Offer_up", "Offer_down", "P_up"):
+                    self.operation_market[f"{column}_{name}"] = operation_single_market[
+                        f"{column}_{name}"
+                    ]
+                self.operation_market[f"P_down_{name}"] = -operation_single_market[f"P_down_{name}"]
+                dt = self.operation_system["dt"]
+                self.operation_market[f"E_up_{name}"] = self.operation_market[f"P_up_{name}"] * dt
+                self.operation_market[f"E_down_{name}"] = (
+                    self.operation_market[f"P_down_{name}"] * dt
+                )
+                self.operation_market[f"B_act_up_{name}"] = (
+                    self.operation_market[f"E_up_{name}"]
+                    * self.operation_market[f"p_act_up_{name}"]
+                )
+                self.operation_market[f"B_act_down_{name}"] = (
+                    self.operation_market[f"E_down_{name}"]
+                    * self.operation_market[f"p_act_down_{name}"]
+                )
+                # Only the activated energy is paid (no band).
+                self.operation_market[f"B_benefit_{name}"] = (
+                    self.operation_market[f"B_act_up_{name}"]
+                    + self.operation_market[f"B_act_down_{name}"]
+                )
             else:
                 self.operation_market[f"p_{name}"] = operation_single_market[f"p_{name}"]
                 self.operation_market[f"P_sell_{name}"] = operation_single_market[f"P_sell_{name}"]
@@ -151,6 +176,10 @@ class SimulationResult:
         self.operation_timeseries["P_system_export"] = self.operation_system["P_grid_export"]
         self.operation_timeseries["P_generation"] = self.operation_generation["P_gen"]
         self.operation_timeseries["P_excess"] = self.operation_system["P_excess"]
+        self.operation_timeseries["P_excess_forced"] = self.operation_system["P_excess_forced"]
+        self.operation_timeseries["P_excess_voluntary"] = self.operation_system[
+            "P_excess_voluntary"
+        ]
         self.operation_timeseries["P_storage_charge"] = self.operation_storage["P_charge"]
         self.operation_timeseries["P_storage_discharge"] = self.operation_storage["P_discharge"]
 
@@ -252,6 +281,15 @@ class SimulationResult:
                 ]
                 self.operation_timeseries[f"B_benefit_{name}"] = self.operation_market[
                     f"B_benefit_{name}"
+                ]
+            elif name == "MFRR":
+                for column in ("p_act_up", "p_act_down", "Offer_up", "P_up", "P_down", "E_up",
+                               "E_down", "B_act_up", "B_act_down", "B_benefit"):  # fmt: skip
+                    self.operation_timeseries[f"{column}_{name}"] = self.operation_market[
+                        f"{column}_{name}"
+                    ]
+                self.operation_timeseries[f"Offer_down_{name}"] = -self.operation_market[
+                    f"Offer_down_{name}"
                 ]
             else:
                 self.operation_timeseries[f"p_{name}"] = self.operation_market[f"p_{name}"]
@@ -391,6 +429,20 @@ class SimulationResult:
                     styles["colors"][f"Band_up_{name}"],
                     styles["colors"][f"Band_down_{name}"],
                 ]
+
+            elif name == "MFRR":
+                for price in (f"p_act_up_{name}", f"p_act_down_{name}"):
+                    self.operation_timeseries.plot(
+                        y=price, kind="line", ax=ax_market_prices, color=styles["colors"][price]
+                    )
+                series = [
+                    f"P_up_{name}",
+                    f"P_down_{name}",
+                    f"Offer_up_{name}",
+                    f"Offer_down_{name}",
+                ]
+                stacked_area_plots += series
+                colors_area_plots += [styles["colors"][s] for s in series]
 
             else:
                 self.operation_timeseries.plot(

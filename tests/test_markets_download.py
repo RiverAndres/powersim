@@ -39,8 +39,9 @@ class FakeClient:
     Minimal ``EsiosClient``: ``indicators()`` in long format, usable as a context manager.
 
     ``value`` is the ``geo_id`` for the price indicators (1.0 = Portugal, 3.0 = Spain) and the
-    indicator id for the others. ``index`` overrides the instants of an alias; ``ignore_filter``
-    lists aliases that return every geography whatever ``geo_ids`` says.
+    indicator id for the others. ``index`` overrides the instants of an alias or numeric id;
+    ``ignore_filter`` lists aliases that return every geography whatever ``geo_ids`` says.
+    Indicators may be requested by alias or by numeric id (those without an alias).
     """
 
     def __init__(self, index=None, ignore_filter=()):
@@ -65,11 +66,12 @@ class FakeClient:
             geos = [geo for geo in geos if geo in geo_ids]
         index = self.index.get(alias, quarter_hours())
         rows = [(instant, geo) for instant in index for geo in geos]
+        number = alias if isinstance(alias, int) else IDS[alias]
         frame = pd.DataFrame(
             {
-                "indicator": pd.Series([IDS[alias]] * len(rows), dtype="Int64"),
+                "indicator": pd.Series([number] * len(rows), dtype="Int64"),
                 "value": pd.Series(
-                    [geo if alias in PRICES else IDS[alias] for _, geo in rows], dtype="float64"
+                    [geo if alias in PRICES else number for _, geo in rows], dtype="float64"
                 ),
                 "geo_id": pd.Series([geo for _, geo in rows], dtype="Int64"),
                 "geo_name": [GEO_NAMES[geo] for _, geo in rows],
@@ -161,9 +163,88 @@ def test_get_info_keeps_datasets_set_by_the_user():
     assert list(market.datasets) == ["extra", "p_pmd", "e_pmd"]
 
 
-def test_unfinished_market_cannot_be_downloaded():
-    with pytest.raises(NotImplementedError, match="MFRR"):
-        MFRR().get_info(START, END, client=FakeClient())
+# ------------------------------------------------- mFRR: numeric ids, sparse data, MARI switch
+# Values in FakeClient are the indicator ids: 675 / 674 energy, 677 / 676 AP prices, 2197 MARI
+# price, 1788 / 1789 reserve requirement.
+
+MARI = markets_module.MFRR_MARI_START
+
+
+def test_mfrr_requests_its_indicators_by_numeric_id():
+    client = FakeClient()
+    market = MFRR(act="bin_max").get_info(START, END, client=client)
+
+    assert sorted(client.calls[0]["ids"]) == [674, 675, 676, 677, 1788, 1789, 2197]
+    assert list(market.datasets) == [
+        "p_mfrr_act_up",
+        "p_mfrr_act_down",
+        "e_mfrr_act_up",
+        "e_mfrr_act_down",
+        "ref_mfrr_up",
+        "ref_mfrr_down",
+    ]
+    assert market.datasets["e_mfrr_act_up"]["value"].tolist() == [675.0] * 4
+    assert market.datasets["ref_mfrr_down"]["value"].tolist() == [1789.0] * 4
+
+
+def test_mfrr_sparse_activations_are_zero_where_not_published():
+    full = quarter_hours()
+    client = FakeClient(index={675: full[[1, 3]], 674: full[:0]})
+
+    market = MFRR().get_info(START, END, client=client)
+
+    assert market.datasets["e_mfrr_act_up"]["value"].tolist() == [0.0, 675.0, 0.0, 675.0]
+    assert market.datasets["e_mfrr_act_down"]["value"].tolist() == [0.0] * 4
+
+
+@pytest.mark.parametrize(
+    ("start", "up", "down"),
+    [
+        ("2024-06-10", [677.0] * 4, [676.0] * 4),  # before MARI: one price per direction
+        ("2025-06-10", [2197.0] * 4, [2197.0] * 4),  # with MARI: a single price
+    ],
+)
+def test_mfrr_prices_on_each_side_of_the_mari_switch(start, up, down):
+    index = quarter_hours(start)
+    before, after = index[index < MARI], index[index >= MARI]
+    client = FakeClient(
+        index={i: index for i in (674, 675, 1788, 1789)} | {677: before, 676: before, 2197: after}
+    )
+
+    market = MFRR().get_info(index[0], index[-1], client=client)
+
+    assert market.datasets["p_mfrr_act_up"]["value"].tolist() == up
+    assert market.datasets["p_mfrr_act_down"]["value"].tolist() == down
+
+
+def test_mfrr_prices_across_the_mari_switch():
+    index = quarter_hours("2024-12-09T22:00", periods=8)  # 4 periods before, 4 from MARI on
+    before, after = index[index < MARI], index[index >= MARI]
+    client = FakeClient(
+        index={i: index for i in (674, 675, 1788, 1789)} | {677: before, 676: before, 2197: after}
+    )
+
+    market = MFRR().get_info(index[0], index[-1], client=client)
+
+    assert market.datasets["p_mfrr_act_up"]["value"].tolist() == [677.0] * 4 + [2197.0] * 4
+    assert market.datasets["p_mfrr_act_down"]["value"].tolist() == [676.0] * 4 + [2197.0] * 4
+
+
+def test_mfrr_without_reserve_requirement_raises():
+    client = FakeClient(index={1788: quarter_hours(periods=0)})
+
+    with pytest.raises(markets_module.MarketDataError, match="ref_mfrr_up"):
+        MFRR().get_info(START, END, client=client)
+
+
+def test_downloaded_mfrr_can_be_optimized():
+    market = MFRR(act="bin_max").get_info(START, END, client=FakeClient())
+    system = System(capacity_buy=5, capacity_sell=5, efficiency=1)
+    system.add_module(Battery(capacity=10, rte=0.9, c_rate=0.5, name="bat"))
+
+    optimizer = PerfectOptimizer(system, [market]).solve()
+
+    assert len(optimizer.results.operation_timeseries) == 4
 
 
 def test_downloaded_market_can_be_optimized():

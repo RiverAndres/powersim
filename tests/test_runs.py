@@ -76,8 +76,8 @@ def test_inputs_and_solver_are_recorded(afrr_run):
     assert inputs["system"]["capacity_sell"] == 10
     assert inputs["batteries"][0]["name"] == "b"
     assert [m["type"] for m in inputs["markets"]] == ["DayAhead", "AFRR"]
-    assert inputs["period"]["n_periods"] == 8
-    assert inputs["period"]["dt_hours"] == [1.0]
+    assert inputs["period"]["n_periods"] == 32  # 8 hours, quarter-hourly model
+    assert inputs["period"]["dt_hours"] == [0.25]
     assert inputs["optimizer_params"] == {"solver_name": "highs", "precision": 1}
 
     assert afrr_run.solver["termination_condition"] == "optimal"
@@ -92,7 +92,7 @@ def test_realized_activations_are_stored(afrr_run):
 def test_timeseries_wide_keeps_column_order(known_run):
     wide = known_run.timeseries_wide()
     assert list(wide.columns[:3]) == ["P_system_import", "P_system_export", "P_generation"]
-    assert len(wide) == 8
+    assert len(wide) == 32  # 8 hours, quarter-hourly model
 
 
 def test_save_never_overwrites(tmp_path):

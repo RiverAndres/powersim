@@ -1,4 +1,5 @@
 import copy
+import warnings
 from typing import Literal
 
 import pandas as pd
@@ -54,8 +55,12 @@ class Photovoltaic(Module):
         losses: float = 0.85,
         name: str | None = None,
     ):
-        if not ((peak_power == None) * (latitude == None) * (longitude == None) + (name == None)):
-            raise NameError("peak_power, latitude, longitude cannont be None if name is also None")
+        if name is None and None in (peak_power, latitude, longitude):
+            raise ValueError(
+                "peak_power, latitude and longitude are required when name is not given."
+            )
+        _positive("peak_power", peak_power)
+        _fraction("losses", losses)
 
         self.peak_power = peak_power
         self.latitude = latitude
@@ -257,6 +262,10 @@ Photovoltaic(name={self.name}, peak_power={self.peak_power}, latitude={self.lati
         return float(self.production.loc[t, "power"])
 
 
+# Default minimum power with rsoc, as a share of the battery power.
+DEFAULT_MIN_POWER_SHARE = 0.05
+
+
 class Battery(Module):
     """
     Class that represents a standalone - battery.
@@ -281,8 +290,9 @@ class Battery(Module):
     :var rsoc: Allowed range of values for the average soc during rest periods. The average is calculated monthly or yearly.
     :vartype resting_period: float | None = None
     :var resting_period: Minimum rest period in hours between battery charging and discharging periods.
-    :vartype min_power_output: float | None = 0.1
-    :var min_power_output: Minimum power output.
+    :vartype min_power_output: float | None = None
+    :var min_power_output: Minimum power (MW) while charging or discharging. Only applied, and
+        then mandatory, with ``rsoc``: if not given it is 5 % of the battery power.
     :vartype name: str | None = None
     :var name: Name of the battery.
 
@@ -300,10 +310,24 @@ class Battery(Module):
         max_cycles_day_monthly_avg: float | None = None,
         max_cycles_day_yearly_avg: float | None = None,
         rsoc: tuple[int | None, int | None, Literal["monthly", "yearly"] | None] | None = None,
-        resting_period: int | None = None,
-        min_power_output: float | None = 0.1,
+        resting_period: float | None = None,
+        min_power_output: float | None = None,
         name: str | None = None,
     ):
+        _check_battery(
+            capacity=capacity,
+            rte=rte,
+            c_rate=c_rate,
+            dod=dod,
+            soc_max=soc_max,
+            soc_initial=soc_initial,
+            max_cycles_day=max_cycles_day,
+            max_cycles_day_monthly_avg=max_cycles_day_monthly_avg,
+            max_cycles_day_yearly_avg=max_cycles_day_yearly_avg,
+            rsoc=rsoc,
+            resting_period=resting_period,
+            min_power_output=min_power_output,
+        )
         self.capacity = capacity
         self.rte = rte
         self.c_rate = c_rate
@@ -314,6 +338,13 @@ class Battery(Module):
         self.max_cycles_day_monthly_avg = max_cycles_day_monthly_avg
         self.max_cycles_day_yearly_avg = max_cycles_day_yearly_avg
         self.max_power_output = capacity * c_rate
+        if rsoc and min_power_output is None:
+            min_power_output = DEFAULT_MIN_POWER_SHARE * self.max_power_output
+        if rsoc and not 0 < min_power_output <= self.max_power_output:
+            raise ValueError(
+                f"min_power_output must be > 0 and <= the battery power ({self.max_power_output} MW) "
+                f"when rsoc is given; got {min_power_output}."
+            )
         self.min_power_output = min_power_output
         self.rsoc = rsoc
         self.resting_period = resting_period
@@ -331,6 +362,102 @@ Battery; Name {self.name} ; Capacity {self.capacity:.2f} MW ; RTE {self.rte:.2f}
         return f"""\
 Battery(name={self.name}, capacity={self.capacity}, rte={self.rte}, c_rate={self.c_rate}, dod={self.dod}, soc_max={self.soc_max}, soc_initial={self.soc_initial}, max_cycles_day={self.max_cycles_day}, max_cycles_day_monthly_avg={self.max_cycles_day_monthly_avg}, max_cycles_day_yearly_avg={self.max_cycles_day_yearly_avg}, max_power_output={self.max_power_output}, min_power_output={self.min_power_output}, rsoc={self.rsoc}, resting_period={self.resting_period})\
 """
+
+
+def _positive(name: str, value) -> None:
+    if value is not None and not value > 0:
+        raise ValueError(f"{name} must be > 0, got {value}.")
+
+
+def _non_negative(name: str, value) -> None:
+    if value is not None and not value >= 0:
+        raise ValueError(f"{name} must be >= 0, got {value}.")
+
+
+def _fraction(name: str, value, *, allow_zero: bool = True) -> None:
+    low_ok = value >= 0 if allow_zero else value > 0
+    if value is not None and not (low_ok and value <= 1):
+        interval = "[0, 1]" if allow_zero else "(0, 1]"
+        raise ValueError(f"{name} must be in {interval}, got {value}.")
+
+
+def _check_battery(
+    *,
+    capacity,
+    rte,
+    c_rate,
+    dod,
+    soc_max,
+    soc_initial,
+    max_cycles_day,
+    max_cycles_day_monthly_avg,
+    max_cycles_day_yearly_avg,
+    rsoc,
+    resting_period,
+    min_power_output,
+) -> None:
+    """Battery parameters: errors for impossible values or an empty / unreachable SOC range,
+    warnings for parameters that are ignored or never bind."""
+    # Single values: signs and 0-1 fractions.
+    _positive("capacity", capacity)
+    _positive("c_rate", c_rate)
+    _fraction("rte", rte, allow_zero=False)
+    _fraction("dod", dod, allow_zero=False)
+    _fraction("soc_max", soc_max, allow_zero=False)
+    _fraction("soc_initial", soc_initial)
+    for name, value in (
+        ("max_cycles_day", max_cycles_day),
+        ("max_cycles_day_monthly_avg", max_cycles_day_monthly_avg),
+        ("max_cycles_day_yearly_avg", max_cycles_day_yearly_avg),
+    ):
+        _positive(name, value)
+    _non_negative("resting_period", resting_period)
+    _non_negative("min_power_output", min_power_output)
+
+    # Usable SOC range [1 - dod, soc_max].
+    soc_min = 1 - dod
+    if soc_min > soc_max:
+        raise ValueError(
+            f"Empty SOC range: the minimum SOC 1 - dod = {soc_min:g} is above "
+            f"soc_max = {soc_max:g}."
+        )
+    if not soc_min <= soc_initial <= soc_max:
+        raise ValueError(
+            f"soc_initial = {soc_initial:g} must be within the usable SOC range "
+            f"[1 - dod, soc_max] = [{soc_min:g}, {soc_max:g}]."
+        )
+    if rsoc:
+        bounds = [b for b in rsoc[:2] if b is not None]
+        for bound in bounds:
+            _fraction("rsoc bound", bound)
+        if bounds and (min(bounds) > soc_max or max(bounds) < soc_min):
+            raise ValueError(
+                f"rsoc range {tuple(rsoc[:2])} does not overlap the usable SOC range "
+                f"[1 - dod, soc_max] = [{soc_min:g}, {soc_max:g}]."
+            )
+
+    # Warnings: limits that never bind, parameters that are ignored.
+    cycles = [
+        (name, value)
+        for name, value in (
+            ("max_cycles_day", max_cycles_day),
+            ("max_cycles_day_monthly_avg", max_cycles_day_monthly_avg),
+            ("max_cycles_day_yearly_avg", max_cycles_day_yearly_avg),
+        )
+        if value is not None
+    ]
+    for (name_a, a), (name_b, b) in zip(cycles, cycles[1:], strict=False):
+        if a < b:
+            warnings.warn(
+                "Cycle limits should be daily >= monthly average >= yearly average (those "
+                f"given): {name_a} = {a:g} < {name_b} = {b:g}, so {name_b} never binds.",
+                stacklevel=3,
+            )
+    if min_power_output is not None and not rsoc:
+        warnings.warn(
+            "min_power_output is only applied with rsoc: it is ignored for this battery.",
+            stacklevel=3,
+        )
 
 
 class System:
@@ -358,6 +485,11 @@ class System:
         capacity_sell: float,
         efficiency: float,
     ):
+        # capacity_sell / capacity_buy: limits at the meter (MW). efficiency: losses between the
+        # meter and the modules (transformer, cells), applied both ways.
+        _fraction("efficiency", efficiency, allow_zero=False)
+        _non_negative("capacity_buy", capacity_buy)
+        _non_negative("capacity_sell", capacity_sell)
         self.capacity_buy = capacity_buy
         self.capacity_sell = capacity_sell
         self.efficiency = efficiency

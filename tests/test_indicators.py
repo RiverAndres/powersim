@@ -140,18 +140,18 @@ def test_grid_use():
     assert result.tables["duration"]["net_percent"].iloc[0] == pytest.approx(100)
 
 
-def test_grid_export_limit_includes_efficiency():
-    """Export is measured after the system efficiency: 4.9 MW is the limit of 5 MW × 0.98."""
+def test_grid_export_limit_is_capacity_sell_at_the_meter():
+    """Export is read at the meter, where capacity_sell applies: no efficiency on the limit."""
     data = pd.DataFrame(
-        {"P_system_export": [4.9, 2.45, 0.0, 0.0], "P_system_import": [0.0, 0.0, 0.0, -5.0]},
+        {"P_system_export": [5.0, 2.5, 0.0, 0.0], "P_system_import": [0.0, 0.0, 0.0, -5.0]},
         index=hours(4),
     )
     system = {"capacity_sell": 5, "capacity_buy": 5, "efficiency": 0.98}
     result = ind.grid_use({"system": system}, data)
     k = result.kpis
-    assert k["export_limit"] == pytest.approx(4.9)
+    assert k["export_limit"] == pytest.approx(5.0)
     assert k["export_limit_share"] == 0.25 and k["import_limit_share"] == 0.25
-    assert k["capacity_factor"] == pytest.approx((4.9 + 2.45) / (4.9 * 4))
+    assert k["capacity_factor"] == pytest.approx((5.0 + 2.5) / (5.0 * 4))
     assert result.tables["bins"]["hours"].to_dict() == {-100.0: 1.0, 50.0: 1.0, 95.0: 1.0}
 
 

@@ -146,9 +146,13 @@ class Milp_IntraDay01(IntraDay01):
             f"output_market_limit_{self.name}",
             pyo.Constraint(
                 model.T,
+                # Power (MW) x period length (h) against the traded energy (MWh).
                 rule=lambda m, t: (
-                    getattr(model, f"P_sell_{self.name}")[t]
-                    + getattr(model, f"P_buy_{self.name}")[t]
+                    (
+                        getattr(model, f"P_sell_{self.name}")[t]
+                        + getattr(model, f"P_buy_{self.name}")[t]
+                    )
+                    * m.dt[t]
                     <= getattr(model, f"e_{self.name}")[t]
                 ),
             ),
@@ -264,9 +268,13 @@ class Milp_IntraDay02(IntraDay02):
             f"output_market_limit_{self.name}",
             pyo.Constraint(
                 model.T,
+                # Power (MW) x period length (h) against the traded energy (MWh).
                 rule=lambda m, t: (
-                    getattr(model, f"P_sell_{self.name}")[t]
-                    + getattr(model, f"P_buy_{self.name}")[t]
+                    (
+                        getattr(model, f"P_sell_{self.name}")[t]
+                        + getattr(model, f"P_buy_{self.name}")[t]
+                    )
+                    * m.dt[t]
                     <= getattr(model, f"e_{self.name}")[t]
                 ),
             ),
@@ -382,9 +390,13 @@ class Milp_IntraDay03(IntraDay03):
             f"output_market_limit_{self.name}",
             pyo.Constraint(
                 model.T,
+                # Power (MW) x period length (h) against the traded energy (MWh).
                 rule=lambda m, t: (
-                    getattr(model, f"P_sell_{self.name}")[t]
-                    + getattr(model, f"P_buy_{self.name}")[t]
+                    (
+                        getattr(model, f"P_sell_{self.name}")[t]
+                        + getattr(model, f"P_buy_{self.name}")[t]
+                    )
+                    * m.dt[t]
                     <= getattr(model, f"e_{self.name}")[t]
                 ),
             ),
@@ -470,6 +482,11 @@ class Milp_IntraDay03(IntraDay03):
 
 
 class Milp_AFRR(AFRR):
+    # Variables holding the reserve offered, shared with the other reserve markets (see
+    # PerfectOptimizer._add_reserve_limits).
+    reserve_up = "Band_up"
+    reserve_down = "Band_down"
+
     def components(self, model: pyo.ConcreteModel):
         """
         Adds the components (Sets, Variables, Parameters, Constraints) required to include this market in the ``model``.
@@ -483,15 +500,6 @@ class Milp_AFRR(AFRR):
         band_afrr_down = self.datasets["band_afrr_down"]["value"].to_dict()
 
         e_afrr_act_up, e_afrr_act_down = self._energy_activation_requirements()
-        max_afrr_up = model.system_capacity_export
-        max_afrr_down = model.system_capacity_import
-
-        if self._max_up:
-            max_afrr_up = min(self._max_up, model.system_capacity_export)
-
-        if self._max_down:
-            max_afrr_down = min(self._max_down, model.system_capacity_import)
-
         # Sets
         # NONE
 
@@ -569,19 +577,24 @@ class Milp_AFRR(AFRR):
             ),
         )
 
-        model.add_component(
-            f"band_up_system_limit_{self.name}",
-            pyo.Constraint(
-                model.T, rule=lambda m, t: getattr(m, f"Band_up_{self.name}")[t] <= max_afrr_up
-            ),
-        )
-
-        model.add_component(
-            f"band_down_system_limit_{self.name}",
-            pyo.Constraint(
-                model.T, rule=lambda m, t: getattr(m, f"Band_down_{self.name}")[t] <= max_afrr_down
-            ),
-        )
+        # User caps on the band. The grid and the plant limits are shared with the other reserve
+        # markets (PerfectOptimizer._add_reserve_limits), not repeated here.
+        if self._max_up is not None:
+            model.add_component(
+                f"band_up_max_{self.name}",
+                pyo.Constraint(
+                    model.T,
+                    rule=lambda m, t: getattr(m, f"Band_up_{self.name}")[t] <= self._max_up,
+                ),
+            )
+        if self._max_down is not None:
+            model.add_component(
+                f"band_down_max_{self.name}",
+                pyo.Constraint(
+                    model.T,
+                    rule=lambda m, t: getattr(m, f"Band_down_{self.name}")[t] <= self._max_down,
+                ),
+            )
 
         model.add_component(
             f"act_up_requirement_{self.name}",
@@ -602,7 +615,7 @@ class Milp_AFRR(AFRR):
                 rule=lambda m, t: (
                     getattr(m, f"P_down_{self.name}")[t]
                     == getattr(m, f"e_act_down_{self.name}")[t]
-                    * getattr(m, f"Band_up_{self.name}")[t]
+                    * getattr(m, f"Band_down_{self.name}")[t]
                 ),
             ),
         )
@@ -698,103 +711,95 @@ class Milp_AFRR(AFRR):
 
 
 class Milp_MFRR(MFRR):
+    """mFRR for the PerfectOptimizer: offers decided by the model, paid only when activated."""
+
+    # Variables holding the reserve offered, shared with the other reserve markets (see
+    # PerfectOptimizer._add_reserve_limits).
+    reserve_up = "Offer_up"
+    reserve_down = "Offer_down"
+
     def components(self, model: pyo.ConcreteModel):
         """
         Adds the components (Sets, Variables, Parameters, Constraints) required to include this market in the ``model``.
         """
         self.name = self.__class__.__name__
-        prices = self.datasets["p_pmd"]["value"].to_dict()
-        energy = self.datasets["e_pmd"]["value"].to_dict()
+        name = self.name
+        p_act_up = self.datasets["p_mfrr_act_up"]["value"].to_dict()
+        p_act_down = self.datasets["p_mfrr_act_down"]["value"].to_dict()
+        share_up, share_down = self._energy_activation_requirements()
 
-        # Sets
-        # NONE
+        def param(values):
+            return pyo.Param(model.T, initialize=values, within=pyo.Reals, mutable=False, default=0)
 
-        # Parameters
+        model.add_component(f"p_act_up_{name}", param(p_act_up))
+        model.add_component(f"p_act_down_{name}", param(p_act_down))
+        model.add_component(f"e_act_up_{name}", param(share_up["value"].to_dict()))
+        model.add_component(f"e_act_down_{name}", param(share_down["value"].to_dict()))
+
+        for variable in ("Offer_up", "Offer_down", "P_up", "P_down"):
+            model.add_component(f"{variable}_{name}", pyo.Var(model.T, domain=pyo.NonNegativeReals))
+
+        offer_up = getattr(model, f"Offer_up_{name}")
+        offer_down = getattr(model, f"Offer_down_{name}")
+        p_up = getattr(model, f"P_up_{name}")
+        p_down = getattr(model, f"P_down_{name}")
+        share_up_param = getattr(model, f"e_act_up_{name}")
+        share_down_param = getattr(model, f"e_act_down_{name}")
+        price_up = getattr(model, f"p_act_up_{name}")
+        price_down = getattr(model, f"p_act_down_{name}")
+
+        if self._max_up is not None:
+            model.add_component(
+                f"offer_up_max_{name}",
+                pyo.Constraint(model.T, rule=lambda m, t: offer_up[t] <= self._max_up),
+            )
+        if self._max_down is not None:
+            model.add_component(
+                f"offer_down_max_{name}",
+                pyo.Constraint(model.T, rule=lambda m, t: offer_down[t] <= self._max_down),
+            )
+
         model.add_component(
-            f"p_{self.name}",
-            pyo.Param(model.T, initialize=prices, within=pyo.Reals, mutable=False, default=0),
+            f"act_up_requirement_{name}",
+            pyo.Constraint(model.T, rule=lambda m, t: p_up[t] == share_up_param[t] * offer_up[t]),
         )
-
         model.add_component(
-            f"e_{self.name}",
-            pyo.Param(model.T, initialize=energy, within=pyo.Reals, mutable=False, default=0),
-        )
-        # Variables
-        model.add_component(f"bin_{self.name}", pyo.Var(model.T, domain=pyo.Binary))
-
-        model.add_component(f"P_buy_{self.name}", pyo.Var(model.T, domain=pyo.NonNegativeReals))
-
-        model.add_component(f"P_sell_{self.name}", pyo.Var(model.T, domain=pyo.NonNegativeReals))
-        # Constraints
-        model.add_component(
-            f"output_market_limit_{self.name}",
+            f"act_down_requirement_{name}",
             pyo.Constraint(
-                model.T,
-                rule=lambda m, t: (
-                    getattr(model, f"P_sell_{self.name}")[t]
-                    + getattr(model, f"P_buy_{self.name}")[t]
-                    <= getattr(model, f"e_{self.name}")[t]
-                ),
+                model.T, rule=lambda m, t: p_down[t] == share_down_param[t] * offer_down[t]
             ),
         )
 
+        # Expressions required by PerfectOptimizer
         model.add_component(
-            f"sell_mode_limit_{self.name}",
-            pyo.Constraint(
-                model.T,
-                rule=lambda m, t: (
-                    getattr(model, f"P_sell_{self.name}")[t]
-                    <= m.system_capacity_export * getattr(model, f"bin_{self.name}")[t]
-                ),
-            ),
+            f"Market_output_{name}",
+            pyo.Expression(model.T, rule=lambda m, t: p_up[t] - p_down[t]),
         )
-
         model.add_component(
-            f"buy_mode_limit_{self.name}",
-            pyo.Constraint(
-                model.T,
-                rule=lambda m, t: (
-                    getattr(model, f"P_buy_{self.name}")[t]
-                    <= m.system_capacity_import * (1 - getattr(model, f"bin_{self.name}")[t])
-                ),
-            ),
+            f"Power_pre_allocated_{name}", pyo.Expression(model.T, rule=lambda m, t: 0)
         )
-
-        # Expressions
+        # Only the activated energy is paid (no band payment).
         model.add_component(
-            f"Power_pre_allocated_{self.name}", pyo.Expression(model.T, rule=lambda m, t: 0)
-        )
-
-        model.add_component(
-            f"Revenues_{self.name}",
+            f"Revenues_{name}",
             pyo.Expression(
                 expr=sum(
-                    (
-                        getattr(model, f"P_sell_{self.name}")[t]
-                        - getattr(model, f"P_buy_{self.name}")[t]
-                    )
-                    * getattr(model, f"p_{self.name}")[t]
-                    * model.dt[t]
+                    (p_up[t] * price_up[t] - p_down[t] * price_down[t]) * model.dt[t]
                     for t in model.T
                 )
             ),
         )
 
     def results(self, model: pyo.ConcreteModel):
-        records = []
-
-        for t in model.T:
-            records.append(
-                {
-                    "time": t,
-                    f"p_{self.parent_name}": pyo.value(getattr(model, f"p_{self.name}")[t]),
-                    f"P_sell_{self.parent_name}": pyo.value(
-                        getattr(model, f"P_sell_{self.name}")[t]
-                    ),
-                    f"P_buy_{self.parent_name}": pyo.value(getattr(model, f"P_buy_{self.name}")[t]),
-                }
-            )
-
-        df = pd.DataFrame(records).set_index("time").sort_index()
-
-        return df
+        names = ("p_act_up", "p_act_down", "e_act_up", "e_act_down", "Offer_up", "Offer_down",
+                 "P_up", "P_down")  # fmt: skip
+        records = [
+            {
+                "time": t,
+                **{
+                    f"{v}_{self.parent_name}": pyo.value(getattr(model, f"{v}_{self.name}")[t])
+                    for v in names
+                },
+            }
+            for t in model.T
+        ]
+        return pd.DataFrame(records).set_index("time").sort_index()

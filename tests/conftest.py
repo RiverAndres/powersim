@@ -12,7 +12,7 @@ import pandas as pd
 import pyomo.environ as pyo
 import pytest
 
-from powersim import AFRR, DayAhead
+from powersim import AFRR, MFRR, DayAhead
 
 START = "2025-01-01"
 TOL = 1e-6
@@ -61,6 +61,29 @@ def make_afrr(
         "band_afrr_down": series(index, band_down),
         "e_afrr_act_up": series(index, e_act_up),
         "e_afrr_act_down": series(index, e_act_down),
+    }
+    return market
+
+
+def make_mfrr(
+    index: pd.DatetimeIndex,
+    *,
+    p_act_up: float = 0.0,
+    p_act_down: float = 0.0,
+    e_act_up: float = 0.0,
+    e_act_down: float = 0.0,
+    ref_up: float = 1e6,
+    ref_down: float = 1e6,
+    **kwargs,
+) -> MFRR:
+    market = MFRR(**kwargs)
+    market.datasets = {
+        "p_mfrr_act_up": series(index, p_act_up),
+        "p_mfrr_act_down": series(index, p_act_down),
+        "e_mfrr_act_up": series(index, e_act_up),
+        "e_mfrr_act_down": series(index, e_act_down),
+        "ref_mfrr_up": series(index, ref_up),
+        "ref_mfrr_down": series(index, ref_down),
     }
     return market
 

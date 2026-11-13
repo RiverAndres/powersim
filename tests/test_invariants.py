@@ -3,7 +3,6 @@
 import math
 
 import numpy as np
-import pandas as pd
 import pyomo.environ as pyo
 import pytest
 from conftest import TOL, make_day_ahead, values
@@ -33,10 +32,10 @@ def solved(request):
     return optimizer, freq
 
 
-def test_dt_matches_data_frequency(solved):
-    optimizer, freq = solved
-    expected = pd.Timedelta(freq) / pd.Timedelta("1h")
-    assert set(values(optimizer.model.dt)) == {expected}
+def test_model_is_always_quarter_hourly(solved):
+    """Hourly or quarter-hourly data: the presetup puts the model on 15 min periods."""
+    optimizer, _ = solved
+    assert set(values(optimizer.model.dt)) == {0.25}
 
 
 def test_soc_within_limits(solved):
@@ -64,11 +63,21 @@ def test_soc_balance_uses_power_times_dt(solved):
 
 
 def test_market_output_matches_system_output(solved):
+    """The markets trade what the meter reads (export and import, no efficiency there)."""
     model = solved[0].model
     market_output = values(model.Market_output_Milp_DayAhead)
-    system_output = values(model.P_export) * EFFICIENCY - values(model.P_import)
+    system_output = values(model.P_export) - values(model.P_import)
 
     np.testing.assert_allclose(market_output, system_output, atol=TOL)
+
+
+def test_efficiency_lies_between_the_meter_and_the_modules(solved):
+    """Modules side: discharge - charge = export / efficiency - efficiency x import (no PV)."""
+    model = solved[0].model
+    modules = values(model.P_discharge, "b") - values(model.P_charge, "b")
+    meter = values(model.P_export) / EFFICIENCY - values(model.P_import) * EFFICIENCY
+
+    np.testing.assert_allclose(modules, meter, atol=TOL)
 
 
 def test_revenues_are_power_times_price_times_dt(solved):

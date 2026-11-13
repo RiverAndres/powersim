@@ -16,8 +16,10 @@ MARKET_COLORS = {
     "Band_down_AFRR": "lightsalmon",
     "P_up_AFRR": "red",
     "P_down_AFRR": "red",
-    "P_sell_MFRR": "gold",
-    "P_buy_MFRR": "gold",
+    "Offer_up_MFRR": "khaki",
+    "Offer_down_MFRR": "khaki",
+    "P_up_MFRR": "gold",
+    "P_down_MFRR": "gold",
     "p_DayAhead": "turquoise",
     "p_IntraDay01": "mediumspringgreen",
     "p_IntraDay02": "mediumseagreen",
@@ -26,7 +28,8 @@ MARKET_COLORS = {
     "p_down_AFRR": "lightsalmon",
     "p_act_up_AFRR": "red",
     "p_act_down_AFRR": "red",
-    "p_MFRR": "gold",
+    "p_act_up_MFRR": "gold",
+    "p_act_down_MFRR": "gold",
 }
 
 # System and asset series.
