@@ -62,7 +62,6 @@ Strict separation between **what is studied** (domain) and **how it is optimized
   tried in the **Sandbox** tab first and moved to their tab only when the user approves them.
   Checks that validate the simulation/optimizer (balance, model limits) go to the **Developer**
   tab (user-only, for debugging), never to the analysis tabs.
-- `powersim/cook_book/`: high-level recipes (sizing, reports).
 - `powersim/utils/cache.py`: disk cache (`%TEMP%/powersim_cache`) for the PVGIS downloads of
   `Photovoltaic`. ESIOS data is cached by `esios_request` itself (`use_cache`), not here.
 
@@ -118,6 +117,9 @@ domain name (`"AFRR"`).
 - Known bugs are covered by tests marked `xfail(strict=True)`; when fixing one, remove its marker.
 - `.claude/ROADMAP.md` holds the user's work order (dashboard → TODO/esios_request → tests →
   optimizers + price forecasting → UI) and the later SaaS plan: read it when planning work.
+  It also holds the **phase 4 design** (estimators, simulation loop with feedbacks, settlement;
+  current vs target diagrams). That structure is not to be implemented before phase 4: current
+  work is phases 1-3, then a first release (probably `0.2.0`), after which the repository goes private.
 - `.claude/TODO.md` holds analysed-but-postponed work (e.g. `PerfectOptimizer` is under-constrained:
   aFRR band not limited by battery power). Read it before working on the optimizers.
 

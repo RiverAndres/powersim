@@ -104,6 +104,22 @@ The dashboard defines daily cycles as daily discharged energy / total battery ca
 differently (charged energy, RTE, SOC-based, a window not aligned to calendar days in UTC...)
 or the `max_cycles_day` constraint does not bind as intended.
 
-**First step:** read how `Milp_Battery` builds the cycle constraint and compute the same
-quantity from a saved run. If the definitions differ, align the dashboard check (and document
-the definition); if they match, write a failing test with a small synthetic case.
+**Finding (2026-11-13, code read only, not checked against the saved runs):** the definitions
+differ. `Milp_Battery` counts cycles from the net SOC change between periods
+(`cycles[t] >= |SOC[t] - SOC[t-1]| / 2`, `milp_modules.py`), not from the energy charged or
+discharged. Simultaneous charge and discharge (allowed on purpose in the base model) leaves the
+SOC unchanged, so it uses **zero cycles** in the model while it adds discharged energy to the
+dashboard count. This may explain part of the days above the limit.
+
+It also means the cycle limit does not restrain simultaneous charge/discharge. With a full
+battery and negative prices that operation is profitable (it is paid for the energy lost in the
+round-trip efficiency), but the margin is small (e.g. 10 MW, 85 % RTE, -5 €/MWh: about 7.5 €/h),
+so the user does not consider it a real problem for now (2026-11-13).
+
+**Possible fix, no binaries:** count cycles from charged and discharged energy instead of net
+SOC (still linear); the limit would then also penalise simultaneity.
+
+**First step:** compute both definitions from a saved run and check whether the days above the
+limit coincide with periods of simultaneous charge and discharge. Then either align the
+dashboard check with the model (and document the definition) or change the model as above, with
+a failing test on a small synthetic case first.
