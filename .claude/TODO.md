@@ -72,7 +72,13 @@ without assets now earns 0 (2025 batch). Band crossing zero (e.g. 10 MW down whi
 kept on purpose: band is assigned per provider (P.O. 7.2); the enabled reserve is `max_up` /
 `max_down` of the market.
 
-### aFRR band guarantee: more realistic reserve results (pending, phase 2)
+### aFRR band guarantee: more realistic reserve results (partly done, phase 2)
+
+**Done 2026-11-14: energy / sustained power.** `AFRR(hours_up, hours_down)` (default
+1.5 h): batteries keep the band energy on top of their program (SOC trajectory in the
+window), generators back per period what they produce / curtail (see `CLAUDE.md`).
+Still open below: the battery **mode** part (A: no band in rest mode or inside the
+resting window) and the same guarantee for **mFRR** (user: later).
 
 **Problem (user, 2026-11-13).** With perfect foresight of the activations the model offers band
 in periods it knows will not be activated, even when the battery could not deliver it: in rest

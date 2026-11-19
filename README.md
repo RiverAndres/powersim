@@ -242,13 +242,14 @@ Each dataset is a DataFrame indexed by time (UTC) with a `value` column and one 
 
 #### Reserve markets (aFRR, mFRR)
 
-`AFRR(max_up=None, max_down=None, act=None, seed=42)` and `MFRR(...)` take the same parameters:
+`AFRR(max_up=None, max_down=None, act=None, seed=42, hours_up=1.5, hours_down=1.5)` and `MFRR(max_up, max_down, act, seed)` take these parameters:
 
 | Parameter | Description |
 |---|---|
 | `max_up` / `max_down` | Cap on the band (aFRR) or offer (mFRR) in each direction (MW), e.g. the reserve enabled for the plant |
 | `act` | How the activations are computed before optimizing: `None` (no activation), `"bin_prop"`, `"bin_max"` or `"rand"` (see below) |
 | `seed` | Seed of the random draws (default `42`): the same simulation always draws the same activations. `None` draws differently every time |
+| `hours_up` / `hours_down` | aFRR only. Hours the band must be deliverable if fully activated (default `1.5`; `0` or `None` disables it). Batteries must keep that energy on top of what they already sold or bought in the energy markets; a generator (PV) can back, in every quarter of those hours, down band up to what it produces and up band up to what it curtails |
 
 The activation probability in a period is the system activated energy over the reference volume × the period length (band for aFRR, reserve requirement for mFRR). With `"bin_prop"` the share of the offer activated is that probability when the draw activates it; with `"bin_max"` it is 1. With `"rand"` the share is uniform in [0, 1) in every period where the system was activated in that direction. Only one direction is activated per period. aFRR pays the band (€/MW per period) and the activated energy; mFRR only the activated energy (from 2024-12-09 23:00 UTC at the single MARI price).
 
@@ -259,8 +260,17 @@ The model always works on quarter-hour periods: hourly data is converted (prices
 An optimizer receives a system and a **list of markets** and builds the optimization model on top of them.
 
 ```python
-PerfectOptimizer(system, markets, solver_name="highs", precision=1)
+optimizer = PerfectOptimizer(system, markets, solver_name="highs", precision=1)
+optimizer.solve(solver_options=None, tee=True)
 ```
+
+- `precision`: relative optimality gap in % (`mip_rel_gap`), default 1 %.
+- `solver_options`: HiGHS options that override the defaults (`{"parallel": "on", "threads": 12}` plus the gap), e.g. `{"threads": 4, "time_limit": 1800}`. They are stored in the run. With `time_limit`, if the limit is reached the best solution found is used, with a warning that gives its gap.
+- `tee`: print the solver log; turn it off when running several simulations at once.
+
+The solver metadata of the run (`solver.json`) includes the model build time, the solve time, the best bound and the final gap.
+
+To use all the CPU, run several simulations at the same time in separate processes (for example with `concurrent.futures.ProcessPoolExecutor`), each one with fewer threads (`solver_options={"threads": 4}`). The limit is usually memory: a full year with all markets can take several GB per simulation.
 
 ## Architecture and extending the library
 

@@ -78,7 +78,11 @@ def test_inputs_and_solver_are_recorded(afrr_run):
     assert [m["type"] for m in inputs["markets"]] == ["DayAhead", "AFRR"]
     assert inputs["period"]["n_periods"] == 32  # 8 hours, quarter-hourly model
     assert inputs["period"]["dt_hours"] == [0.25]
-    assert inputs["optimizer_params"] == {"solver_name": "highs", "precision": 1}
+    assert inputs["optimizer_params"] == {
+        "solver_name": "highs",
+        "precision": 1,
+        "solver_options": {"mip_rel_gap": 0.01, "parallel": "on", "threads": 12},
+    }
 
     assert afrr_run.solver["termination_condition"] == "optimal"
     assert afrr_run.solver["objective"] == pytest.approx(afrr_run.kpis["revenue_total"])

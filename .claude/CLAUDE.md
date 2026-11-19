@@ -85,6 +85,13 @@ After conversion, markets are instances of the `Milp_*` class: to check the mark
 domain name (`"AFRR"`).
 
 `PerfectOptimizer.solve()` flow: `_presetup()` → `_model_setup()` → `_objective_maximize_revenues()` → `_solve()`.
+`solve(solver_options=None, tee=True)` (user, 2026-11-16): HiGHS options merged over
+`DEFAULT_SOLVER_OPTIONS` + `mip_rel_gap` from `precision`, stored in the run
+(`optimizer_params.solver_options`); with `time_limit` the best solution found is kept (warning
+with its gap), no solution raises. HiGHS fixes its thread pool per process: `_set_highs_threads`
+resets it when `threads` changes (otherwise Pyomo fails with an invalid `iteration_count`; the
+same Pyomo 6.9.5 error can appear on tiny models solved without LP iterations). `solver.json`
+stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3).
 
 ### Adding a market / asset / optimizer
 
@@ -105,8 +112,18 @@ domain name (`"AFRR"`).
   (`DCRSS = RSS × PMRSS` in every quarter-hour period, §3.2.g) and real plant settlements: do
   not question it again (a 5 MW battery earning ~0.5 M€/MW·year of band in 2025 is consistent). Activation energy is still priced in €/MWh
   (× `dt`).
-- aFRR activations are predefined inputs (computed before optimizing): do **not** reserve
-  energy (SOC) for them; the perfect-foresight model already guarantees they are met.
+- aFRR activations are predefined inputs (computed before optimizing); the realized ones need
+  no extra energy reserve. But the **band** must be deliverable if fully activated during
+  `AFRR(hours_up=1.5, hours_down=1.5)` hours (user, 2026-11-14; `0` or `None` disables a direction),
+  `PerfectOptimizer._add_afrr_guarantee`: the band is split by who backs it
+  (`Band = Band_<dir>_batteries + sum of Band_<dir>_<generator>`). Batteries: in every period
+  `tau` of the window of `t` (`presetup.guarantee_windows`), the energy left at the end of `tau`
+  (SOC trajectory, so it includes what they committed in the energy markets, "option B") covers
+  the band activated since the start of `t`, at the meter (`sqrt(rte)` and the system
+  efficiency). Each generator creates its own band (`Milp_Photovoltaic.reserve_band`, only with
+  aFRR): in every period of the window it can move down by what it produces and up by what it
+  curtails, measured before the activation (the activated power of that direction is given
+  back). mFRR is not guaranteed yet (user: later).
 - Simultaneous charge and discharge of a battery is **intentionally allowed** in the base model
   (avoids extra binaries). Do not add exclusivity constraints unless the user asks. Note: a
   battery with a cycle limit, `rsoc` or `resting_period` already gets mode binaries with

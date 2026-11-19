@@ -13,7 +13,7 @@ import pandas as pd
 
 from .serialize import market_inputs, system_inputs
 
-SCHEMA_VERSION = 2  # 2: P_excess_forced / P_excess_voluntary in timeseries
+SCHEMA_VERSION = 3  # 2: P_excess_forced / _voluntary; 3: solver options, build time, gap
 DEFAULT_RUNS_DIR = "runs"
 
 MANIFEST_FILE = "manifest.json"

@@ -26,10 +26,10 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
      (`batch-2026-11-13`).
 
    Pending:
-   - **Keep restricting aFRR for more realistic results** (user, 2026-11-13): with perfect
-     foresight of the activations the model offers band it could not deliver. Proposal in
-     `TODO.md` ("aFRR band guarantee"): no band in rest mode or inside the resting window, and
-     enough SOC to deliver the full band if activated (aFRR + mFRR).
+   - **Keep restricting aFRR for more realistic results** (user, 2026-11-13). Done
+     2026-11-14: guarantee hours (`hours_up` / `hours_down`, default 1.5 h; batteries on their
+     SOC trajectory, generators per period). Open: no band in rest mode or inside the resting
+     window, and the same guarantee for mFRR (`TODO.md`, "aFRR band guarantee").
    - Presetup: report of what it adjusted (store it in the run? Developer tab), grid-access and
      partial-year warnings (partial year: postponed by the user).
    - Compare the `max_cycles_day` definition of the model and the dashboard.

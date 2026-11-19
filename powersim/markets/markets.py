@@ -27,6 +27,9 @@ MFRR_MARI_START = pd.Timestamp("2024-12-09T23:00:00Z")
 # a different draw every time.
 DEFAULT_ACTIVATION_SEED = 42
 
+# Hours the aFRR band must be deliverable if fully activated (user, 2026-11-14).
+DEFAULT_GUARANTEE_HOURS = 1.5
+
 
 class MarketDataError(ValueError):
     """The data downloaded for a market cannot be used as it is (empty or ambiguous)."""
@@ -195,7 +198,17 @@ class IntraDay03(Market):
 
 class AFRR(Market):
     """
-    Class that represents the aFRR market.
+    aFRR market (secondary regulation, P.O. 7.2): band (EUR/MW per period) and activated energy.
+
+    - ``max_up`` / ``max_down``: cap on the band in each direction (MW), e.g. the enabled reserve.
+    - ``hours_up`` / ``hours_down``: hours the band must be deliverable if fully activated
+      (default ``DEFAULT_GUARANTEE_HOURS``, 1.5 h; ``0`` or ``None`` disables it in that
+      direction). The
+      batteries must keep the energy of the band on top of what they already committed in the
+      energy markets, and each generator can only back, in every period of the window, the
+      power it produces (down) or curtails (up).
+    - ``act`` / ``seed``: activation type and seed of the random draws (see
+      ``activation_shares``).
     """
 
     indicators = {
@@ -215,12 +228,20 @@ class AFRR(Market):
         max_down: float | None = None,
         act: Literal["bin_prop", "bin_max", "rand"] | None = None,
         seed: int | None = DEFAULT_ACTIVATION_SEED,
+        hours_up: float | None = DEFAULT_GUARANTEE_HOURS,
+        hours_down: float | None = DEFAULT_GUARANTEE_HOURS,
     ):
         super().__init__()
+        for label, hours in (("hours_up", hours_up), ("hours_down", hours_down)):
+            if hours is not None and not hours >= 0:
+                raise ValueError(f"{label} must be >= 0 or None, got {hours}.")
         self._act = act
         self._max_up = max_up
         self._max_down = max_down
         self._seed = seed
+        # 0 and None both disable the guarantee in that direction: stored as None.
+        self._hours_up = hours_up or None
+        self._hours_down = hours_down or None
 
     def _download(self, client: EsiosClient, start_date, end_date) -> dict[str, pd.DataFrame]:
         # ``p_afrr_up`` does not exist before the regulatory change: the up band was then paid

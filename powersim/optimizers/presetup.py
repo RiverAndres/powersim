@@ -199,3 +199,25 @@ def align_markets(markets: list[Market]) -> pd.DatetimeIndex:
             stacklevel=3,
         )
     return grid
+
+
+# ---------------------------------------------------------------- guarantee windows
+
+
+def guarantee_windows(
+    index: pd.DatetimeIndex, hours: float
+) -> list[tuple[pd.Timestamp, pd.Timestamp, float]]:
+    """Pairs ``(t, tau, elapsed)`` of every period ``tau`` that starts within ``[t, t + hours)``,
+    with ``elapsed`` the hours from the start of ``t`` to the end of ``tau``. Windows are cut at
+    the end of the horizon."""
+    starts = list(index)
+    lengths = period_lengths(index).total_seconds().to_numpy() / 3600
+    window = pd.Timedelta(hours=hours)
+    pairs = []
+    for i, t in enumerate(starts):
+        j = i
+        while j < len(starts) and starts[j] - t < window:
+            elapsed = (starts[j] - t).total_seconds() / 3600 + lengths[j]
+            pairs.append((t, starts[j], float(elapsed)))
+            j += 1
+    return pairs

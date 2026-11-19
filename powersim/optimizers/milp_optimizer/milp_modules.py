@@ -1,4 +1,5 @@
 from calendar import isleap, monthrange
+from collections import defaultdict
 
 import pandas as pd
 import pyomo.environ as pyo
@@ -26,6 +27,46 @@ class Milp_Photovoltaic(Photovoltaic):
             f"P_gen_{name}",
             pyo.Expression(model.T, rule=lambda m, t: production[t] - curtail[t]),
         )
+
+    def reserve_band(
+        self,
+        model: pyo.ConcreteModel,
+        market_name: str,
+        direction: str,
+        window: pyo.Set,
+        efficiency: float,
+        activation,
+    ):
+        """Band this generator backs in reserve market ``market_name`` (``direction`` "up" or
+        "down", MW at the meter). Created only when that market takes part in the simulation.
+
+        In every period ``tau`` of the guarantee window of ``t`` (pairs ``(t, tau)`` of
+        ``window``) the generator must be able to move by the whole band: down by reducing the
+        power it produces, up by producing the power it curtails. Measured on its program
+        before the activation: ``activation[tau]`` (the market's activated power in that
+        direction, at the meter) is given back, otherwise a down activation delivered by
+        curtailing would cancel the band that caused it. If another unit delivered it, this is
+        slightly loose, only in periods with activation.
+        """
+        name = f"Band_{direction}_{self.name}_{market_name}"
+        model.add_component(name, pyo.Var(model.T, domain=pyo.NonNegativeReals))
+        band = getattr(model, name)
+        production = self.production["power"].astype(float).to_dict()
+        curtail = getattr(model, f"P_curtail_{self.name}")
+
+        def source(tau):
+            if direction == "down":  # power produced (night consumption cannot be reduced)
+                return max(production[tau], 0.0) - curtail[tau]
+            return curtail[tau]
+
+        model.add_component(
+            f"{name}_guarantee",
+            pyo.Constraint(
+                window,
+                rule=lambda m, t, tau: band[t] <= efficiency * source(tau) + activation[tau],
+            ),
+        )
+        return band
 
     def output(self, model: pyo.ConcreteModel, t):
         """Generation used in period ``t`` (production minus curtailment), modules side (MW)."""
@@ -152,26 +193,25 @@ class Milp_Battery(Battery):
                 f"cycles_discharge{name}", pyo.Constraint(model.T, rule=discharge_cycles_rule)
             )
 
+        # Periods of each day / month / year, grouped once (summing over model.T for every group
+        # made the build grow with periods x groups).
+        periods_of_day = _periods_by(model, model.day_of_t)
+        periods_of_month = _periods_by(model, model.month_of_t)
+        periods_of_year = _periods_by(model, model.year_of_t)
+
         if self.max_cycles_day:
 
             def max_cycles_day(m, d):
-                return (
-                    sum(m.cycles[name, t] for t in model.T if m.day_of_t[t] == d)
-                    <= self.max_cycles_day
-                )
+                return sum(m.cycles[name, t] for t in periods_of_day[d]) <= self.max_cycles_day
 
             model.add_component(f"max_cycles_day_{name}", pyo.Constraint(day, rule=max_cycles_day))
 
         if self.max_cycles_day_yearly_avg:
 
             def max_cycles_year(m, y):
-                if isleap(year=y):
-                    days_of_the_year = 366
-                else:
-                    days_of_the_year = 365
-
+                days_of_the_year = 366 if isleap(year=y) else 365
                 return (
-                    sum(m.cycles[name, t] for t in model.T if m.year_of_t[t] == y)
+                    sum(m.cycles[name, t] for t in periods_of_year[y])
                     <= self.max_cycles_day_yearly_avg * days_of_the_year
                 )
 
@@ -183,7 +223,7 @@ class Milp_Battery(Battery):
 
             def max_cycles_month(m, month):
                 return (
-                    sum(m.cycles[name, t] for t in model.T if m.month_of_t[t] == month)
+                    sum(m.cycles[name, t] for t in periods_of_month[month])
                     <= self.max_cycles_day_monthly_avg * monthrange(month // 100, month % 100)[1]
                 )
 
@@ -218,55 +258,30 @@ class Milp_Battery(Battery):
                 ),
             )
 
-            # sección específica para rsoc anual
+            # Average SOC of the rest periods of each year or month within [rsoc_min, rsoc_max].
             if self.rsoc[2] == "yearly":
-
-                def rsoc_min_calculation(m, period):
-                    return sum(
-                        m.RSOC[name, t] * m.dt[t] for t in model.T if m.year_of_t[t] == period
-                    ) >= rsoc_min * sum(
-                        m.dt[t] * m.rest[name, t] for t in model.T if m.year_of_t[t] == period
-                    )
-
-                def rsoc_max_calculation(m, period):
-                    return sum(
-                        m.RSOC[name, t] * m.dt[t] for t in model.T if m.year_of_t[t] == period
-                    ) <= rsoc_max * sum(
-                        m.dt[t] * m.rest[name, t] for t in model.T if m.year_of_t[t] == period
-                    )
-
-                model.add_component(
-                    f"rsoc_min_{name}", pyo.Constraint(year, rule=rsoc_min_calculation)
-                )
-
-                model.add_component(
-                    f"rsoc_max_{name}", pyo.Constraint(year, rule=rsoc_max_calculation)
-                )
-
-            # sección específica para rsoc mensual
+                rsoc_set, rsoc_periods = year, periods_of_year
             else:
+                rsoc_set, rsoc_periods = month, periods_of_month
 
-                def rsoc_min_calculation(m, period):
-                    return sum(
-                        m.RSOC[name, t] * m.dt[t] for t in m.T if m.month_of_t[t] == period
-                    ) >= rsoc_min * sum(
-                        m.dt[t] * m.rest[name, t] for t in model.T if m.month_of_t[t] == period
-                    )
+            def rest_soc(m, period):
+                return sum(m.RSOC[name, t] * m.dt[t] for t in rsoc_periods[period])
 
-                def rsoc_max_calculation(m, period):
-                    return sum(
-                        m.RSOC[name, t] * m.dt[t] for t in model.T if m.month_of_t[t] == period
-                    ) <= rsoc_max * sum(
-                        m.dt[t] * m.rest[name, t] for t in model.T if m.month_of_t[t] == period
-                    )
+            def rest_time(m, period):
+                return sum(m.dt[t] * m.rest[name, t] for t in rsoc_periods[period])
 
-                model.add_component(
-                    f"rsoc_min_{name}", pyo.Constraint(month, rule=rsoc_min_calculation)
-                )
-
-                model.add_component(
-                    f"rsoc_max_{name}", pyo.Constraint(month, rule=rsoc_max_calculation)
-                )
+            model.add_component(
+                f"rsoc_min_{name}",
+                pyo.Constraint(
+                    rsoc_set, rule=lambda m, p: rest_soc(m, p) >= rsoc_min * rest_time(m, p)
+                ),
+            )
+            model.add_component(
+                f"rsoc_max_{name}",
+                pyo.Constraint(
+                    rsoc_set, rule=lambda m, p: rest_soc(m, p) <= rsoc_max * rest_time(m, p)
+                ),
+            )
 
         # Minimum rest between charging and discharging (both ways). Only a change of direction
         # needs the rest: the power may change freely while charging or discharging, and stopping
@@ -381,3 +396,11 @@ def split_curtailment(
     above_connection = (available - exportable).clip(lower=0)
     forced = pd.concat([curtailed, above_connection], axis=1).min(axis=1)
     return forced, curtailed - forced
+
+
+def _periods_by(model: pyo.ConcreteModel, group_of_t) -> dict:
+    """Periods of ``model.T`` grouped by the value of ``group_of_t[t]`` (day, month or year)."""
+    groups = defaultdict(list)
+    for t in model.T:
+        groups[group_of_t[t]].append(t)
+    return groups

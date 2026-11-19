@@ -1,4 +1,6 @@
+import math
 import time
+import warnings
 
 import pandas as pd
 import pyomo.environ as pyo
@@ -9,7 +11,14 @@ from ...markets.markets import AFRR, MFRR, DayAhead, IntraDay01, IntraDay02, Int
 from ...utils.helpers import calculate_time_deltas
 from ...visualization.results import SimulationResult
 from ..optimizer import Optimizer
-from ..presetup import PowerLimits, align_generators, align_markets, market_order, power_limits
+from ..presetup import (
+    PowerLimits,
+    align_generators,
+    align_markets,
+    guarantee_windows,
+    market_order,
+    power_limits,
+)
 from .milp_markets import (
     Milp_AFRR,
     Milp_DayAhead,
@@ -19,6 +28,25 @@ from .milp_markets import (
     Milp_MFRR,
 )
 from .milp_modules import Milp_System
+
+# HiGHS options used unless overridden in ``solve(solver_options=...)``. ``mip_rel_gap`` comes
+# from ``precision`` (%).
+DEFAULT_SOLVER_OPTIONS = {"parallel": "on", "threads": 12}
+
+# HiGHS fixes its thread pool on the first solve of a process and rejects another ``threads``
+# later (the error surfaces in Pyomo as an invalid ``iteration_count``): reset it when it changes.
+_highs_threads: int | None = None
+
+
+def _set_highs_threads(threads: int | None) -> None:
+    global _highs_threads
+    if threads is None or threads == _highs_threads:
+        return
+    if _highs_threads is not None:
+        import highspy
+
+        highspy.Highs.resetGlobalScheduler(True)
+    _highs_threads = threads
 
 
 class PerfectOptimizer(Optimizer):
@@ -53,6 +81,9 @@ class PerfectOptimizer(Optimizer):
         self.results = None
         self.power_limits: PowerLimits | None = None
         self.market_sequence: list[Market] = []
+        self._solver_options: dict = {}
+        self._tee = True
+        self._build_time_s: float | None = None
 
     def _presetup(self) -> None:
         """Values the model setup needs, computed from the converted copies (functions of
@@ -228,6 +259,9 @@ class PerfectOptimizer(Optimizer):
         reserve_markets = [m for m in self.markets if isinstance(m, AFRR | MFRR)]
         if reserve_markets:
             self._add_reserve_limits(reserve_markets)
+        for market in self.markets:
+            if isinstance(market, AFRR):
+                self._add_afrr_guarantee(market)
 
         return self.model
 
@@ -262,6 +296,76 @@ class PerfectOptimizer(Optimizer):
             model.T,
             rule=lambda m, i, t: -m.plant_max_buy <= position(i, t),
         )
+
+    def _add_afrr_guarantee(self, market) -> None:
+        """The aFRR band must be deliverable if fully activated during ``hours_up`` /
+        ``hours_down`` (``None`` or ``0`` skips that direction), split by who backs it:
+        ``Band[t] = batteries[t] + sum of the generators' bands[t]`` (MW at the meter).
+
+        - Batteries (energy, on top of their own program): in every period ``tau`` of the
+          window of ``t`` the energy left at the end of ``tau`` must cover the band activated
+          since the start of ``t`` (``elapsed`` hours). The SOC trajectory already includes what
+          the batteries committed in the energy markets.
+
+              up:   sum_b (SOC_b[tau] - SOC_min_b) C_b sqrt(rte_b) eff  >= Bat_up[t] elapsed
+              down: sum_b (SOC_max_b - SOC_b[tau]) C_b / (sqrt(rte_b) eff) >= Bat_down[t] elapsed
+
+        - Generators: each one creates and limits its own band
+          (``Milp_Photovoltaic.reserve_band``).
+        """
+        model = self.model
+        name = market.name
+        efficiency = self.system.efficiency
+        index = self.timestamps.index
+        for direction, hours in (("up", market._hours_up), ("down", market._hours_down)):
+            if not hours:  # None or 0: no guarantee in this direction
+                continue
+            pairs = guarantee_windows(index, hours)
+            elapsed = {(t, tau): h for t, tau, h in pairs}
+            window_name = f"guarantee_window_{direction}_{name}"
+            model.add_component(
+                window_name, pyo.Set(dimen=2, initialize=list(elapsed), ordered=True)
+            )
+            window = getattr(model, window_name)
+
+            batteries_name = f"Band_{direction}_batteries_{name}"
+            model.add_component(batteries_name, pyo.Var(model.T, domain=pyo.NonNegativeReals))
+            batteries = getattr(model, batteries_name)
+            generators = [
+                g.reserve_band(
+                    model,
+                    name,
+                    direction,
+                    window,
+                    efficiency,
+                    getattr(model, f"P_{direction}_{name}"),
+                )
+                for g in self.system.generators
+            ]
+            band = getattr(model, f"Band_{direction}_{name}")
+
+            def split(m, t, band=band, batteries=batteries, generators=generators):
+                return band[t] == batteries[t] + sum(g[t] for g in generators)
+
+            model.add_component(
+                f"band_{direction}_split_{name}", pyo.Constraint(model.T, rule=split)
+            )
+
+            def energy(m, t, tau, direction=direction, batteries=batteries, elapsed=elapsed):
+                available = 0
+                for b in self.system.batteries:
+                    eta = b.rte ** (1 / 2)
+                    soc = m.SOC[b.name, tau]
+                    if direction == "up":
+                        available += (soc - (1 - b.dod)) * b.capacity * eta * efficiency
+                    else:
+                        available += (b.soc_max - soc) * b.capacity / (eta * efficiency)
+                return batteries[t] * elapsed[t, tau] <= available
+
+            model.add_component(
+                f"band_{direction}_battery_guarantee_{name}",
+                pyo.Constraint(window, rule=energy),
+            )
 
     def _add_reserve_limits(self, markets) -> None:
         """Limit the reserve offered by all the reserve markets together (aFRR band + mFRR offer).
@@ -332,27 +436,53 @@ class PerfectOptimizer(Optimizer):
 
         options = {
             "mip_rel_gap": self.precision / 100,
-            # "mip_lp_solver": "ipx",
-            "parallel": "on",
-            "threads": 12,
+            **DEFAULT_SOLVER_OPTIONS,
+            **self._solver_options,
         }
 
+        if self.solver_name == "highs":
+            _set_highs_threads(options.get("threads"))
         start = time.perf_counter()
-        results = solver.solve(self.model, tee=True, options=options)
+        results = solver.solve(self.model, tee=self._tee, options=options)
         solve_time_s = time.perf_counter() - start
 
-        if (
-            results.solver.status != SolverStatus.ok
-            or results.solver.termination_condition != TerminationCondition.optimal
-        ):
-            raise RuntimeError("Optimización fallida")
+        # Maximization: the lower bound is the best solution found, the upper bound the best
+        # possible value.
+        termination = results.solver.termination_condition
+        incumbent = results.problem.lower_bound
+        bound = results.problem.upper_bound
+        has_solution = incumbent is not None and math.isfinite(incumbent)
+        gap = (
+            (bound - incumbent) / abs(incumbent)
+            if has_solution and bound is not None and math.isfinite(bound) and incumbent
+            else None
+        )
+        if termination == TerminationCondition.optimal and results.solver.status == SolverStatus.ok:
+            pass
+        elif termination == TerminationCondition.maxTimeLimit and has_solution:
+            gap_text = f"{gap:.2%}" if gap is not None else "unknown"
+            warnings.warn(
+                f"Time limit reached: using the best solution found (gap {gap_text}).",
+                stacklevel=3,
+            )
+        else:
+            raise RuntimeError(
+                f"Optimization failed: status {results.solver.status}, termination {termination}."
+            )
 
         metadata = {
-            "optimizer_params": {"solver_name": self.solver_name, "precision": self.precision},
+            "optimizer_params": {
+                "solver_name": self.solver_name,
+                "precision": self.precision,
+                "solver_options": options,
+            },
             "solver": {
                 "status": str(results.solver.status),
-                "termination_condition": str(results.solver.termination_condition),
+                "termination_condition": str(termination),
                 "objective": pyo.value(self.model.objective),
+                "best_bound": bound if bound is not None and math.isfinite(bound) else None,
+                "mip_gap": gap,
+                "build_time_s": self._build_time_s,
                 "solve_time_s": solve_time_s,
                 "n_variables": self.model.nvariables(),
                 "n_constraints": self.model.nconstraints(),
@@ -369,10 +499,23 @@ class PerfectOptimizer(Optimizer):
 
         return self.model
 
-    def solve(self):
+    def solve(self, solver_options: dict | None = None, tee: bool = True):
+        """Build and solve the model.
+
+        :param solver_options: HiGHS options that override the defaults
+            (``mip_rel_gap`` from ``precision`` and ``DEFAULT_SOLVER_OPTIONS``), e.g.
+            ``{"threads": 4, "time_limit": 1800}``. They are stored in the run
+            (``optimizer_params.solver_options``). With ``time_limit``, the best solution found
+            is used if the limit is reached (warning with its gap); with no solution it raises.
+        :param tee: print the solver log (turn it off when running several simulations at once).
+        """
+        self._solver_options = dict(solver_options or {})
+        self._tee = tee
+        start = time.perf_counter()
         self._presetup()
         self._model_setup()
         self._objective_maximize_revenues()
+        self._build_time_s = time.perf_counter() - start
         self._solve()
 
         return self
