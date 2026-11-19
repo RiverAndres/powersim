@@ -20,7 +20,12 @@ def test_default_solver_options_are_stored():
     optimizer = make_optimizer().solve(tee=False)
 
     params = optimizer.results.metadata["optimizer_params"]
-    assert params["solver_options"] == {"mip_rel_gap": 0.01, "parallel": "on", "threads": 12}
+    assert params["solver_options"] == {
+        "mip_rel_gap": 0.01,
+        "parallel": "on",
+        "threads": 12,
+        "mip_heuristic_effort": 0.5,
+    }
     solver = optimizer.results.metadata["solver"]
     assert solver["build_time_s"] > 0 and solver["solve_time_s"] > 0
 
@@ -35,6 +40,15 @@ def test_solver_options_override_the_defaults():
     options = optimizer.results.metadata["optimizer_params"]["solver_options"]
     assert options["threads"] == 2 and options["mip_rel_gap"] == 0.001
     assert options["parallel"] == "on"
+
+
+def test_user_heuristic_effort_overrides_the_default():
+    optimizer = make_optimizer(days=7, hard=True).solve(
+        solver_options={"mip_heuristic_effort": 0.1}, tee=False
+    )
+
+    options = optimizer.results.metadata["optimizer_params"]["solver_options"]
+    assert options["mip_heuristic_effort"] == 0.1
 
 
 def test_tee_false_prints_no_solver_log(capfd):

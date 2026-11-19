@@ -86,7 +86,9 @@ domain name (`"AFRR"`).
 
 `PerfectOptimizer.solve()` flow: `_presetup()` → `_model_setup()` → `_objective_maximize_revenues()` → `_solve()`.
 `solve(solver_options=None, tee=True)` (user, 2026-11-16): HiGHS options merged over
-`DEFAULT_SOLVER_OPTIONS` + `mip_rel_gap` from `precision`, stored in the run
+`DEFAULT_SOLVER_OPTIONS` (includes `mip_heuristic_effort` 0.5, user 2026-11-19: the default 0.05
+left long MILP runs stuck above the gap for hours after the root node; HiGHS ignores it for an
+LP) + `mip_rel_gap` from `precision`, stored in the run
 (`optimizer_params.solver_options`); with `time_limit` the best solution found is kept (warning
 with its gap), no solution raises. HiGHS fixes its thread pool per process: `_set_highs_threads`
 resets it when `threads` changes (otherwise Pyomo fails with an invalid `iteration_count`; the

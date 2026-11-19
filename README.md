@@ -265,7 +265,7 @@ optimizer.solve(solver_options=None, tee=True)
 ```
 
 - `precision`: relative optimality gap in % (`mip_rel_gap`), default 1 %.
-- `solver_options`: HiGHS options that override the defaults (`{"parallel": "on", "threads": 12}` plus the gap), e.g. `{"threads": 4, "time_limit": 1800}`. They are stored in the run. With `time_limit`, if the limit is reached the best solution found is used, with a warning that gives its gap.
+- `solver_options`: HiGHS options that override the defaults (`{"parallel": "on", "threads": 12, "mip_heuristic_effort": 0.5}` plus the gap), e.g. `{"threads": 4, "time_limit": 1800}`. They are stored in the run. With `time_limit`, if the limit is reached the best solution found is used, with a warning that gives its gap.
 - `tee`: print the solver log; turn it off when running several simulations at once.
 
 The solver metadata of the run (`solver.json`) includes the model build time, the solve time, the best bound and the final gap.

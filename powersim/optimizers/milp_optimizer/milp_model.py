@@ -31,7 +31,11 @@ from .milp_modules import Milp_System
 
 # HiGHS options used unless overridden in ``solve(solver_options=...)``. ``mip_rel_gap`` comes
 # from ``precision`` (%).
-DEFAULT_SOLVER_OPTIONS = {"parallel": "on", "threads": 12}
+# mip_heuristic_effort (ignored by HiGHS for an LP): the default 0.05 leaves some long MILP cases
+# above the gap after the root node, and the branch and bound then barely improves for hours; 0.5
+# lets the root node run a second sub-MIP that usually closes it (2025 data, 3 months with aFRR
+# guarantee and resting_period: > 2 h -> 259 s, gap 0.54 %).
+DEFAULT_SOLVER_OPTIONS = {"parallel": "on", "threads": 12, "mip_heuristic_effort": 0.5}
 
 # HiGHS fixes its thread pool on the first solve of a process and rejects another ``threads``
 # later (the error surfaces in Pyomo as an invalid ``iteration_count``): reset it when it changes.

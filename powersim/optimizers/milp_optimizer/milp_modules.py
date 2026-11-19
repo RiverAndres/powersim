@@ -131,6 +131,11 @@ class Milp_Battery(Battery):
             ),
         )
 
+    @property
+    def uses_mode_binaries(self) -> bool:
+        """rsoc and resting_period need the charge / discharge / rest mode binaries."""
+        return bool(self.rsoc or self.resting_period)
+
     def _mode_components(self, model: pyo.ConcreteModel):
         """Exclusive charge / discharge / rest mode binaries linked to the power, and the
         minimum power that rsoc makes mandatory."""
@@ -179,7 +184,7 @@ class Milp_Battery(Battery):
         # Mode binaries (charge / discharge / rest, exclusive) only where a constraint needs the
         # mode: rsoc (average SOC of the rest periods) and resting_period (rest between
         # directions). Cycle limits do not need them (cycles are counted from the energy below).
-        if self.rsoc or self.resting_period:
+        if self.uses_mode_binaries:
             self._mode_components(model)
 
         # Equivalent full cycles of each period from the energy through the cells: what enters

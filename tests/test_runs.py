@@ -81,7 +81,12 @@ def test_inputs_and_solver_are_recorded(afrr_run):
     assert inputs["optimizer_params"] == {
         "solver_name": "highs",
         "precision": 1,
-        "solver_options": {"mip_rel_gap": 0.01, "parallel": "on", "threads": 12},
+        "solver_options": {
+            "mip_rel_gap": 0.01,
+            "parallel": "on",
+            "threads": 12,
+            "mip_heuristic_effort": 0.5,
+        },
     }
 
     assert afrr_run.solver["termination_condition"] == "optimal"
