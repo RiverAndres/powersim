@@ -131,11 +131,10 @@ class Milp_Battery(Battery):
             ),
         )
 
-    def _additional_components(self, model: pyo.ConcreteModel):
+    def _mode_components(self, model: pyo.ConcreteModel):
+        """Exclusive charge / discharge / rest mode binaries linked to the power, and the
+        minimum power that rsoc makes mandatory."""
         name = self.name
-        day = model.D  # SET of days
-        month = model.M  # set of months
-        year = model.Y  # set of years
 
         def mode_of_operation_check(m, t):
             return m.rest[name, t] + m.charge[name, t] + m.discharge[name, t] == 1
@@ -171,27 +170,30 @@ class Milp_Battery(Battery):
                 f"min_discharge_allowed_{name}", pyo.Constraint(model.T, rule=min_discharge_allowed)
             )
 
-        # limitacion de ciclado anual/mensual promedio y ciclo diario máximo
+    def _additional_components(self, model: pyo.ConcreteModel):
+        name = self.name
+        day = model.D  # SET of days
+        month = model.M  # set of months
+        year = model.Y  # set of years
+
+        # Mode binaries (charge / discharge / rest, exclusive) only where a constraint needs the
+        # mode: rsoc (average SOC of the rest periods) and resting_period (rest between
+        # directions). Cycle limits do not need them (cycles are counted from the energy below).
+        if self.rsoc or self.resting_period:
+            self._mode_components(model)
+
+        # Equivalent full cycles of each period from the energy through the cells: what enters
+        # after the charging losses plus what leaves before the discharging losses (P_charge /
+        # P_discharge are measured outside the battery), over twice the capacity. Simultaneous
+        # charge and discharge counts both, so it cannot dodge the cycle limits.
         if self.max_cycles_day or self.max_cycles_day_monthly_avg or self.max_cycles_day_yearly_avg:
+            eta = self.rte ** (1 / 2)
 
-            def charge_cycles_rule(m, t):
-                if t == model.T.first():
-                    return m.cycles[name, t] == 0
-                t_prev = model.T.prev(t)
-                return m.cycles[name, t] >= (m.SOC[name, t] - m.SOC[name, t_prev]) / 2
+            def cycles_rule(m, t):
+                cell_energy = (eta * m.P_charge[name, t] + m.P_discharge[name, t] / eta) * m.dt[t]
+                return m.cycles[name, t] == cell_energy / (2 * self.capacity)
 
-            def discharge_cycles_rule(m, t):
-                if t == model.T.first():
-                    return pyo.Constraint.Skip
-                t_prev = model.T.prev(t)
-                return m.cycles[name, t] >= (m.SOC[name, t_prev] - m.SOC[name, t]) / 2
-
-            model.add_component(
-                f"cycles_charge_{name}", pyo.Constraint(model.T, rule=charge_cycles_rule)
-            )
-            model.add_component(
-                f"cycles_discharge{name}", pyo.Constraint(model.T, rule=discharge_cycles_rule)
-            )
+            model.add_component(f"cycles_{name}", pyo.Constraint(model.T, rule=cycles_rule))
 
         # Periods of each day / month / year, grouped once (summing over model.T for every group
         # made the build grow with periods x groups).

@@ -126,9 +126,15 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3).
   back). mFRR is not guaranteed yet (user: later).
 - Simultaneous charge and discharge of a battery is **intentionally allowed** in the base model
   (avoids extra binaries). Do not add exclusivity constraints unless the user asks. Note: a
-  battery with a cycle limit, `rsoc` or `resting_period` already gets mode binaries with
-  exclusivity (`Milp_Battery._additional_components`), so there it cannot charge and discharge
-  at once.
+  battery with `rsoc` or `resting_period` gets mode binaries with exclusivity
+  (`Milp_Battery._mode_components`), so there it cannot charge and discharge at once.
+- Cycles (user, 2026-11-19): `cycles[t] = (sqrt(rte) x P_charge + P_discharge / sqrt(rte)) x dt
+  / (2 x capacity)`, the energy through the cells (what enters after the charging losses plus
+  what leaves before the discharging losses; `P_charge` / `P_discharge` are outside the
+  battery), every period including the first. Cycle limits add **no** mode binaries (a battery
+  with only cycle limits is an LP); simultaneous charge and discharge counts both ways, so it
+  spends cycles and cannot dodge the limits. Replaced the `|ΔSOC| / 2` count, which needed the
+  exclusivity (3 months of 2025, DA + aFRR with guarantee: 194 s -> 21 s, exact optimum).
 - `rsoc` (resting state of charge, a manufacturer warranty condition): the average SOC of the
   periods in rest mode (0 MW), monthly or yearly, must stay within the given range. With `rsoc`
   a minimum power is mandatory (`min_power_output` in MW, default 5 % of the battery power), so

@@ -125,20 +125,21 @@ plus half when discharging, after the `sqrt(rte)` losses, and `cycles` is 0 in t
 The dashboard counts the whole discharged energy over the capacity. Those differ by day
 (e.g. a day that discharges energy charged the day before counts more in the dashboard).
 
-Correction (same day): simultaneous charge and discharge is **not** the cause in these runs.
+Correction (same day; describes the model before 2026-11-19): simultaneous charge and
+discharge is **not** the cause in these runs.
 `_additional_components` always adds the mode exclusivity (`mode_of_operation_check`,
 `charge_mode`, `discharge_mode`) whenever the battery has a cycle limit, `rsoc` or
 `resting_period`, so a battery with `max_cycles_day` (every saved run) cannot charge and
 discharge at the same time. Simultaneity is only possible for batteries without any of those
 parameters (where there is no cycle limit anyway).
 
-**Possible fix, no binaries:** count cycles from charged and discharged energy instead of the
-SOC change (still linear), and use the same definition in the dashboard.
+**Model side done (2026-11-19):** the model now counts cycles from the energy through the cells
+(`(sqrt(rte) P_charge + P_discharge / sqrt(rte)) dt / (2 capacity)`, first period included) and
+cycle limits no longer add mode binaries (see `CLAUDE.md`, "Cycles").
 
-**First step:** compute both definitions from a saved run and check whether they explain the
-days above the limit. Then either align the
-dashboard check with the model (and document the definition) or change the model as above, with
-a failing test on a small synthetic case first.
+**Still open:** the dashboard check (`daily_cycles`) uses discharged energy at the terminals
+over the capacity. Align it with the model definition (cell energy in + out over twice the
+capacity, from `P_charge`, `P_discharge` and the battery `rte` of the run inputs).
 
 ## Simulation batch (user spec, 2026-11-13; done: 12 runs tagged `batch-2026-11-13`)
 

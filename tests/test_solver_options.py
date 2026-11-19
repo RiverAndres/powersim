@@ -7,9 +7,10 @@ from conftest import make_day_ahead
 from powersim import Battery, PerfectOptimizer, System
 
 
-def make_optimizer(days: int = 1, cycles: float | None = None) -> PerfectOptimizer:
+def make_optimizer(days: int = 1, hard: bool = False) -> PerfectOptimizer:
     system = System(capacity_buy=5, capacity_sell=5, efficiency=0.98)
-    battery = {"max_cycles_day": cycles, "max_cycles_day_yearly_avg": 0.8} if cycles else {}
+    # Cycle limits alone keep the model an LP: resting_period adds the mode binaries.
+    battery = {"max_cycles_day": 1, "resting_period": 1.0} if hard else {}
     system.add_module(Battery(capacity=10, rte=0.9, c_rate=0.5, name="b", **battery))
     prices = list(np.random.default_rng(1).normal(60, 40, 24 * days))
     return PerfectOptimizer(system, [make_day_ahead(prices)])
@@ -43,9 +44,9 @@ def test_tee_false_prints_no_solver_log(capfd):
 
 
 def test_time_limit_uses_the_best_solution_found():
-    """A hard case (cycle limits, zero gap) stopped by time: the best solution found is kept
+    """A hard case (mode binaries, zero gap) stopped by time: the best solution found is kept
     (at worst the idle battery, objective 0), with a warning, instead of raising."""
-    optimizer = make_optimizer(days=120, cycles=1)
+    optimizer = make_optimizer(days=120, hard=True)
 
     with pytest.warns(UserWarning, match="Time limit reached"):
         optimizer.solve(solver_options={"time_limit": 3, "mip_rel_gap": 0.0}, tee=False)
