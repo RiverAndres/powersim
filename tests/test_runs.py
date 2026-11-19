@@ -65,6 +65,18 @@ def test_kpis_of_known_case(known_run):
     assert kpis["excess_energy_MWh"] == pytest.approx(0, abs=TOL)
 
 
+def test_equivalent_cycles_count_the_cell_energy_as_the_model():
+    """rte 0.81 (0.9 each way): 9 MWh enter the cells and 9 MWh leave them (8.1 MWh reach the
+    meter). Cell energy / (2 x 10 MWh) = 0.9 cycles; discharged / capacity would give 0.81."""
+    system = System(capacity_buy=100, capacity_sell=100, efficiency=1.0)
+    system.add_module(Battery(capacity=10, rte=0.81, c_rate=1, name="b"))
+    run = PerfectOptimizer(system, [make_day_ahead([0, 1000])]).solve().results.to_run()
+
+    assert run.kpis["equivalent_cycles"] == pytest.approx(0.9, abs=1e-6)
+    stored = run.timeseries[run.timeseries["variable"] == "cycles_b"]["value"]
+    assert stored.sum() == pytest.approx(0.9, abs=1e-6)  # full precision, not rounded
+
+
 def test_revenue_by_market_adds_up_to_objective(afrr_run):
     kpis = afrr_run.kpis
     assert set(kpis["revenue_by_market"]) == {"DayAhead", "AFRR"}

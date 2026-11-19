@@ -199,7 +199,8 @@ def _indicators(run) -> Derived:
 
 
 # Bump when any formula in powersim/runs/indicators.py changes.
-INDICATORS_TASK = register(PostSolveTask("indicators", version=6, compute=_indicators))
+# 7: cycles counted as in the model (plant_cycles), not discharged energy / capacity.
+INDICATORS_TASK = register(PostSolveTask("indicators", version=7, compute=_indicators))
 
 
 # ---------------------------------------------------------------------- CLI

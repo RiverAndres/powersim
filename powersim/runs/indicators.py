@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ._series import battery_ratings, energy, period_hours
+from ._series import battery_ratings, energy, period_hours, plant_cycles
 
 REVENUE_PREFIX = "B_benefit_"
 LIMIT_SHARE = 0.99  # grid limit reached at ≥ 99 % of the connection capacity
@@ -682,12 +682,12 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
       only (first energy market, one cycle per day): reserves and other energy markets are not
       included.
 
-    Cycle limit: ``mean_cycles_day`` (discharged energy / capacity per day),
-    ``max_cycles_day`` and ``days_at_cycle_limit_share`` (days at ≥ 98 % of that limit),
-    ``yearly_avg_limit`` (strictest ``max_cycles_day_yearly_avg``) and
-    ``yearly_budget_used``: as in the model, the budget of a calendar year is limit × days of
-    that year (whatever the run covers) and cycles are Σ |ΔSOC| / 2; largest share of the
-    budget used over the calendar years of the run (fraction).
+    Cycle limit, with the cycles counted as in the model (``plant_cycles``: energy through the
+    cells over twice the capacity): ``mean_cycles_day``, ``max_cycles_day`` and
+    ``days_at_cycle_limit_share`` (days at ≥ 98 % of that limit), ``yearly_avg_limit``
+    (strictest ``max_cycles_day_yearly_avg``) and ``yearly_budget_used``: as in the model, the
+    budget of a calendar year is limit × days of that year (whatever the run covers); largest
+    share of the budget used over the calendar years of the run (fraction).
 
     PV: ``pv_peak`` (MWp), ``pv_max_mw`` (largest generation, MW), ``dc_ac_ratio`` = PV peak /
     capacity_sell, ``pv_excess_mw`` = max(0, largest generation − capacity_sell) (MW the
@@ -776,7 +776,8 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
             by_day = soc.groupby(soc.index.normalize())
             full_days = (by_day.max() - by_day.min()) >= 0.95 * usable
             kpis["full_range_days_share"] = _float(full_days.mean())
-        cycles = (discharge * dt).groupby(data.index.normalize()).sum() / capacity
+        period_cycles = plant_cycles(data, inputs)
+        cycles = period_cycles.groupby(period_cycles.index.normalize()).sum()
         limit_day = ratings["max_cycles_day"]
         kpis["mean_cycles_day"] = _float(cycles.mean())
         kpis["max_cycles_day"] = limit_day
@@ -789,9 +790,8 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
             if b.get("max_cycles_day_yearly_avg")
         ]
         kpis["yearly_avg_limit"] = min(yearly) if yearly else None
-        if yearly and soc_columns:
-            soc_cycles = data[soc_columns].diff().abs().sum(axis=1) / 2 / len(soc_columns)
-            per_year = soc_cycles.groupby(data.index.year).sum()
+        if yearly and not period_cycles.empty:
+            per_year = period_cycles.groupby(period_cycles.index.year).sum()
             budget = [min(yearly) * (366 if calendar.isleap(y) else 365) for y in per_year.index]
             kpis["yearly_budget_used"] = _float((per_year / budget).max())
         if price is not None:

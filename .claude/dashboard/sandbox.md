@@ -88,8 +88,10 @@ callbacks; add a section and a callback in `sandbox.py` with the next experiment
   - Validation: the curve predicts ≈ 304 k€ (305 days) for 2 h → 4 h at 5 MW; the real DA-only
     runs differ by 318 k€.
   - Cycles: the model's yearly budget is limit × days of the calendar year (whatever the run
-    covers), cycles Σ|ΔSOC|/2; so a 305-day run at 1.68/day uses 98 % of a 1.5/day budget
-    (not a violation).
+    covers); so a 305-day run at 1.68/day uses 98 % of a 1.5/day budget (not a violation).
+    Since 2026-11-19 cycles are counted as in the model (cell energy in + out over twice the
+    capacity, `runs._series.plant_cycles`); before, Σ|ΔSOC|/2 here and discharged / capacity
+    for the daily figures.
   - aFRR: band at the `max_up`/`max_down` market cap (input) 97 % of the time, half of the
     battery power: the cap limits, not the plant.
   - Pending ideas: compare marginal values with user-supplied costs (€/MW, €/MWh) to answer

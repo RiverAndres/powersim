@@ -353,6 +353,15 @@ class Battery(Module):
     def __post_init__(self):
         self.name = self.name or f"B{str(self.capacity)}C{str(self.c_rate)}RTE{str(self.rte)}"
 
+    def equivalent_cycles(self, p_charge, p_discharge, dt):
+        """Equivalent full cycles of a period: the energy through the cells over twice the
+        capacity. ``p_charge`` / ``p_discharge`` (MW) are measured outside the battery: what
+        enters the cells is ``sqrt(rte) x p_charge x dt`` and what leaves them is
+        ``p_discharge x dt / sqrt(rte)``. Works on numbers, pandas Series or model expressions,
+        so the model and the results use the same definition."""
+        eta = self.rte ** (1 / 2)
+        return (eta * p_charge + p_discharge / eta) * dt / (2 * self.capacity)
+
     def __str__(self):
         return f"""\
 Battery; Name {self.name} ; Capacity {self.capacity:.2f} MW ; RTE {self.rte:.2f} ; C_rate {self.c_rate:.2f} 1/h ; DOD {self.dod:.2f} ; SOC_max {self.soc_max:.2f} ; SOC_initial {self.soc_initial:.2f} ; Max cycles per day {self.max_cycles_day} cycles ; Max cycles per day monthly average {self.max_cycles_day_monthly_avg} ; Max cycles per day yearly average {self.max_cycles_day_yearly_avg} cycles ; RSOC {self.rsoc} ; Resting period {self.resting_period} h\

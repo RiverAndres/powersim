@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from powersim.runs import indicators as ind
-from powersim.runs._series import battery_ratings, period_hours
+from powersim.runs._series import battery_ratings, period_hours, plant_cycles
 
 BATTERY = {"capacity": 2.0, "max_power_output": 1.0, "rte": 0.8, "max_cycles_day": 1.5}
 
@@ -223,22 +223,25 @@ def test_all_indicators_without_battery():
 
 
 def sizing_data() -> pd.DataFrame:
-    """``arbitrage_data`` with grid flows, SOC (full range on day 1 only) and a reserve band
-    always at its 0.5 MW cap."""
+    """``arbitrage_data`` with grid flows, SOC (full range on day 1 only), the cycles stored by
+    the run (0.9 on day 1, none on day 2) and a reserve band always at its 0.5 MW cap."""
     data = arbitrage_data()
     soc = np.zeros(48)
     soc[[0, 1, 2]] = [0.5, 1.0, 0.5]
+    cycles = np.zeros(48)
+    cycles[[0, 1, 2, 3]] = [0.3, 0.2, 0.2, 0.2]
     return data.assign(
         P_system_export=data["P_storage_discharge"],
         P_system_import=data["P_storage_charge"],
         SOC_b=soc,
+        cycles_b=cycles,
         Band_up_AFRR=0.5,
     )
 
 
 SIZING_INPUTS = {
     "system": {"capacity_sell": 1.0, "capacity_buy": 1.0, "efficiency": 1.0},
-    "batteries": [{**BATTERY, "max_cycles_day_yearly_avg": 1 / 365}],
+    "batteries": [{**BATTERY, "name": "b", "max_cycles_day_yearly_avg": 1 / 365}],
     "markets": [{"type": "AFRR", "params": {"max_up": 0.5, "max_down": 0.5}}],
 }
 
@@ -271,9 +274,10 @@ def test_sizing_battery_grid_and_band():
     assert k["extra_power_value"] == pytest.approx(0.0)
     assert k["average_power_value"] == pytest.approx(220 * 365)
     assert k["average_energy_value"] == pytest.approx(110 * 365)
-    # Cycles: 2 MWh discharged on day 1 → mean 0.5/day; Σ|ΔSOC|/2 = 0.75 of a 1-cycle budget.
-    assert k["mean_cycles_day"] == 0.5 and k["days_at_cycle_limit_share"] == 0.0
-    assert k["yearly_budget_used"] == pytest.approx(0.75)
+    # Cycles as the model counts them (cycles_b): 0.9 on day 1, 0 on day 2 → mean 0.45/day, below
+    # the 1.5/day limit; 0.9 of a 1-cycle yearly budget.
+    assert k["mean_cycles_day"] == pytest.approx(0.45) and k["days_at_cycle_limit_share"] == 0.0
+    assert k["yearly_budget_used"] == pytest.approx(0.9)
     # Band always at its cap.
     assert k["band_cap_share"] == 1.0 and k["band_cap"] == 0.5
     monthly = result.tables["monthly"]
@@ -314,3 +318,29 @@ def test_sizing_pv():
     assert k["pv_hours_export_limit_share"] == pytest.approx(2 / 3)
     assert k["battery_charge_from_pv_share"] is None  # no battery charge at all
     assert "marginal_duration" not in ind.sizing(inputs, data).tables  # fewer than 24 h
+
+
+# ---------- plant cycles ----------
+
+
+def test_plant_cycles_weight_the_stored_cycles_by_capacity():
+    data = pd.DataFrame({"cycles_a": [0.1, 0.2], "cycles_b": [0.3, 0.0]}, index=hours(2))
+    inputs = {"batteries": [{"name": "a", "capacity": 2.0}, {"name": "b", "capacity": 6.0}]}
+
+    cycles = plant_cycles(data, inputs)
+
+    assert cycles.tolist() == pytest.approx([(0.1 * 2 + 0.3 * 6) / 8, 0.2 * 2 / 8])
+
+
+def test_plant_cycles_fall_back_to_the_soc_in_old_runs():
+    # No cycles_b (run schema < 4): |ΔSOC| / 2, the first period from soc_initial.
+    data = pd.DataFrame({"SOC_b": [0.5, 1.0, 0.5, 0.0]}, index=hours(4))
+    inputs = {"batteries": [{"name": "b", "capacity": 2.0, "soc_initial": 0.0}]}
+
+    assert plant_cycles(data, inputs).tolist() == pytest.approx([0.25] * 4)
+
+
+def test_plant_cycles_without_battery_is_empty_on_a_time_index():
+    cycles = plant_cycles(pd.DataFrame({"P_generation": [1.0]}, index=hours(1)), {"batteries": []})
+
+    assert cycles.empty and isinstance(cycles.index, pd.DatetimeIndex)

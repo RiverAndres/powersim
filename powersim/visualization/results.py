@@ -67,6 +67,7 @@ class SimulationResult:
             self.operation_storage[f"discharge_{storage_name}"] = storage["discharge"]
             self.operation_storage[f"rest_{storage_name}"] = storage["rest"]
             self.operation_storage[f"RSOC_{storage_name}"] = storage["RSOC"]
+            self.operation_storage[f"cycles_{storage_name}"] = storage["cycles"]
 
         # self.operation_generation: df that contains timeseries of the aggregated operation of all the generation assets within the sistem.
         self.operation_generation = pd.DataFrame(index=self.operation_system.index)
@@ -238,6 +239,9 @@ class SimulationResult:
             self.operation_timeseries[f"RSOC_{storage_name}"] = self.operation_storage[
                 f"RSOC_{storage_name}"
             ]
+            self.operation_timeseries[f"cycles_{storage_name}"] = self.operation_storage[
+                f"cycles_{storage_name}"
+            ]
 
         for market in self.markets:
             name = market.parent_name
@@ -309,7 +313,12 @@ class SimulationResult:
                     f"B_benefit_{name}"
                 ]
 
+        # Cycles per period are small (~0.03 per quarter-hour): rounding them to 4 decimals would
+        # add up to a visible error over a year, so they keep full precision.
+        cycles_columns = [c for c in self.operation_timeseries if c.startswith("cycles_")]
+        unrounded_cycles = self.operation_timeseries[cycles_columns]
         self.operation_timeseries = self.operation_timeseries.round(decimals=4)
+        self.operation_timeseries[cycles_columns] = unrounded_cycles
 
         # agg_data_format = {
         #     "price":"mean",

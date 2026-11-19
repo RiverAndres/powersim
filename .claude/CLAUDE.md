@@ -93,7 +93,7 @@ LP) + `mip_rel_gap` from `precision`, stored in the run
 with its gap), no solution raises. HiGHS fixes its thread pool per process: `_set_highs_threads`
 resets it when `threads` changes (otherwise Pyomo fails with an invalid `iteration_count`; the
 same Pyomo 6.9.5 error can appear on tiny models solved without LP iterations). `solver.json`
-stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3).
+stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added the cycles).
 
 ### Adding a market / asset / optimizer
 
@@ -137,6 +137,12 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3).
   with only cycle limits is an LP); simultaneous charge and discharge counts both ways, so it
   spends cycles and cannot dodge the limits. Replaced the `|ΔSOC| / 2` count, which needed the
   exclusivity (3 months of 2025, DA + aFRR with guarantee: 194 s -> 21 s, exact optimum).
+  The formula lives once in `Battery.equivalent_cycles` (used by the model and the results);
+  runs store `cycles_<battery>` per period at full precision (`SCHEMA_VERSION` 4) and every
+  cycle figure outside the model (KPI `equivalent_cycles`, `sizing` indicators, dashboard daily
+  cycles and limit check) comes from `runs._series.plant_cycles` (capacity-weighted; older runs
+  fall back to `|ΔSOC| / 2`). Note: the run stores battery flows netted per battery
+  (`P_storage_charge` / `_discharge`), so simultaneous charge and discharge is not visible there.
 - `rsoc` (resting state of charge, a manufacturer warranty condition): the average SOC of the
   periods in rest mode (0 MW), monthly or yearly, must stay within the given range. With `rsoc`
   a minimum power is mandatory (`min_power_output` in MW, default 5 % of the battery power), so

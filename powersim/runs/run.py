@@ -11,9 +11,11 @@ from pathlib import Path
 
 import pandas as pd
 
+from ._series import plant_cycles
 from .serialize import market_inputs, system_inputs
 
-SCHEMA_VERSION = 3  # 2: P_excess_forced / _voluntary; 3: solver options, build time, gap
+SCHEMA_VERSION = 4  # 2: P_excess_forced / _voluntary; 3: solver options, build time, gap;
+# 4: cycles_<battery> time series, equivalent_cycles from the cell energy (as the model)
 DEFAULT_RUNS_DIR = "runs"
 
 MANIFEST_FILE = "manifest.json"
@@ -228,6 +230,11 @@ def _compute_kpis(wide: pd.DataFrame, dt: pd.Series, result) -> dict:
     objective = result.metadata.get("solver", {}).get("objective")
     battery_capacity = sum(battery.capacity for battery in result.system.batteries)
     discharged = energy("P_storage_discharge")
+    batteries = [
+        {"name": b.name, "capacity": b.capacity, "soc_initial": b.soc_initial}
+        for b in result.system.batteries
+    ]
+    cycles = plant_cycles(wide, {"batteries": batteries})
 
     # Signs in operation_timeseries: import and charge are negative.
     return {
@@ -239,7 +246,7 @@ def _compute_kpis(wide: pd.DataFrame, dt: pd.Series, result) -> dict:
         "energy_imported_MWh": -energy("P_system_import"),
         "energy_charged_MWh": -energy("P_storage_charge"),
         "energy_discharged_MWh": discharged,
-        "equivalent_cycles": discharged / battery_capacity if battery_capacity else None,
+        "equivalent_cycles": float(cycles.sum()) if battery_capacity else None,
         "excess_energy_MWh": energy("P_excess"),
     }
 

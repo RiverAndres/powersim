@@ -10,7 +10,12 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from ...runs._series import energy, period_hours, plant_ratings
+from ...runs._series import (
+    energy,
+    period_hours,
+    plant_cycles,
+    plant_ratings,  # noqa: F401 - used by visualization as od.plant_ratings
+)
 from ..formatting import compact_text
 
 REVENUE_PREFIX = "B_benefit_"
@@ -285,12 +290,12 @@ def sankey_links(data: pd.DataFrame) -> tuple[list[tuple[str, str, float]], floa
 
 
 def daily_cycles(data: pd.DataFrame, inputs: dict) -> pd.Series:
-    """Equivalent cycles per day: daily discharged energy / total battery capacity."""
-    capacity = plant_ratings(inputs)["battery_capacity"]
-    if not capacity or "P_storage_discharge" not in data:
+    """Equivalent cycles per day, counted as in the model (``plant_cycles``: energy through the
+    cells over twice the capacity), so the daily limit check matches the constraint."""
+    cycles = plant_cycles(data, inputs)
+    if cycles.empty:
         return pd.Series(dtype=float)
-    discharged = data["P_storage_discharge"].abs() * period_hours(data.index)
-    return discharged.resample("D").sum() / capacity
+    return cycles.resample("D").sum()
 
 
 def cycle_limit(inputs: dict) -> float | None:

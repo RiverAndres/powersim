@@ -192,11 +192,11 @@ class Milp_Battery(Battery):
         # P_discharge are measured outside the battery), over twice the capacity. Simultaneous
         # charge and discharge counts both, so it cannot dodge the cycle limits.
         if self.max_cycles_day or self.max_cycles_day_monthly_avg or self.max_cycles_day_yearly_avg:
-            eta = self.rte ** (1 / 2)
 
             def cycles_rule(m, t):
-                cell_energy = (eta * m.P_charge[name, t] + m.P_discharge[name, t] / eta) * m.dt[t]
-                return m.cycles[name, t] == cell_energy / (2 * self.capacity)
+                return m.cycles[name, t] == self.equivalent_cycles(
+                    m.P_charge[name, t], m.P_discharge[name, t], m.dt[t]
+                )
 
             model.add_component(f"cycles_{name}", pyo.Constraint(model.T, rule=cycles_rule))
 
@@ -349,6 +349,8 @@ class Milp_Battery(Battery):
         # Energías útiles
         df["E_charge"] = df["P_charge"] * df["dt"]
         df["E_discharge"] = df["P_discharge"] * df["dt"]
+        # From the gross charge and discharge (the results net them afterwards).
+        df["cycles"] = self.equivalent_cycles(df["P_charge"], df["P_discharge"], df["dt"])
 
         return df
 

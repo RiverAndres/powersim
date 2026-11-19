@@ -22,6 +22,34 @@ def energy(data: pd.DataFrame, variable: str) -> float:
     return abs(float((data[variable] * period_hours(data.index)).sum()))
 
 
+def plant_cycles(data: pd.DataFrame, inputs: dict) -> pd.Series:
+    """Equivalent full cycles of the plant in each period, as the model counts them.
+
+    Each battery: energy through its cells over twice its capacity (``Battery.equivalent_cycles``,
+    stored as ``cycles_<battery>`` since run schema 4). Several batteries: capacity-weighted
+    mean (all the cell energy over twice the total capacity). Older runs fall back to
+    ``|ΔSOC| / 2`` from ``SOC_<battery>`` (the first period from ``soc_initial``), the same value
+    unless the battery charged and discharged at once. Empty when there is no battery or no data.
+    """
+    empty = pd.Series(dtype=float, index=data.index[:0])
+    batteries = [b for b in inputs.get("batteries", []) if b.get("capacity")]
+    total = sum(b["capacity"] for b in batteries)
+    if not total:
+        return empty
+    weighted = pd.Series(0.0, index=data.index)
+    for battery in batteries:
+        name = battery.get("name")
+        if f"cycles_{name}" in data:
+            cycles = data[f"cycles_{name}"]
+        elif f"SOC_{name}" in data:
+            soc = data[f"SOC_{name}"]
+            cycles = (soc - soc.shift(1).fillna(battery.get("soc_initial") or 0.0)).abs() / 2
+        else:
+            return empty
+        weighted += cycles * battery["capacity"]
+    return weighted / total
+
+
 def plant_ratings(inputs: dict) -> dict:
     """Rated PV peak power (MW), battery power (MW) and capacity (MWh); None when unknown.
 

@@ -1027,10 +1027,11 @@ def test_check_functions():
 
 def test_daily_cycles_highlight_days_above_limit():
     index = pd.date_range("2025-01-01", periods=3 * 24, freq="h")
-    data = pd.DataFrame({"P_storage_discharge": [0.0] * 24 + [3.0] * 24 + [1.0] * 24}, index=index)
-    inputs = {"batteries": [{"capacity": 40, "max_cycles_day": 1.5}]}
+    # Cycles as stored by the run (cell energy / 2 capacity): 0, 1.8 and 0.6 per day.
+    data = pd.DataFrame({"cycles_b": [0.0] * 24 + [0.075] * 24 + [0.025] * 24}, index=index)
+    inputs = {"batteries": [{"name": "b", "capacity": 40, "max_cycles_day": 1.5}]}
     figure, footnote = viz.daily_cycles_view(data, inputs)
-    assert footnote == "1 days above the limit"  # 72 MWh / 40 MWh = 1.8 cycles
+    assert footnote == "1 days above the limit"
     assert len(figure.data) == 2 and figure.data[1].marker.color == "#ffa94d"
     assert figure.layout.annotations[0].text == "max 1.5/day"
 

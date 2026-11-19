@@ -137,9 +137,9 @@ parameters (where there is no cycle limit anyway).
 (`(sqrt(rte) P_charge + P_discharge / sqrt(rte)) dt / (2 capacity)`, first period included) and
 cycle limits no longer add mode binaries (see `CLAUDE.md`, "Cycles").
 
-**Still open:** the dashboard check (`daily_cycles`) uses discharged energy at the terminals
-over the capacity. Align it with the model definition (cell energy in + out over twice the
-capacity, from `P_charge`, `P_discharge` and the battery `rte` of the run inputs).
+**Dashboard side done (2026-11-19):** runs store `cycles_<battery>` (schema 4) and the KPI,
+the `sizing` indicators (task version 7) and the dashboard daily cycles / limit check all use
+`runs._series.plant_cycles`, the model definition.
 
 ## Simulation batch (user spec, 2026-11-13; done: 12 runs tagged `batch-2026-11-13`)
 
