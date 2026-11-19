@@ -141,6 +141,28 @@ cycle limits no longer add mode binaries (see `CLAUDE.md`, "Cycles").
 the `sizing` indicators (task version 7) and the dashboard daily cycles / limit check all use
 `runs._series.plant_cycles`, the model definition.
 
+## Domain: review the whole `Photovoltaic` class (user, 2026-11-19)
+
+The user wrote it long ago in a hurry and patched it as problems appeared, with no clear
+structure; they want it reviewed as a whole and restructured (`powersim/assets/modules.py`).
+Found at a first look (not fixed):
+
+- `tilt` and `tracker` are stored (and shown in `__str__` / `__repr__` and in the dashboard
+  Plant card) but **not used**: the PVGIS calls pass `surface_tilt=self.latitude` and no
+  tracking type, so a tilted or tracking plant is simulated as fixed at latitude tilt.
+- `_calculate_production(start, end)` duplicates the PVGIS call of
+  `_calculate_percentile_production` and is not used anywhere.
+- `get_production` / `set_production`: default dates in 2001, docstring type of `percentile`
+  is wrong (`Literal[str, bool]`), the percentile year (P50...) is built from the PVGIS history
+  and then laid over the requested dates (`_rearrange_production_to_dates`): check leap years,
+  time zone and the quarter-hourly alignment done later by `presetup.align_generators`.
+- PVGIS downloads go through `powersim/utils/cache.py` (`@df_cache`): check the cache key
+  includes every parameter that changes the result.
+- Same file: `Battery.__post_init__` is a dataclass leftover (the class is not a dataclass).
+
+First step when starting: tests that pin the current behaviour (production of a known case
+from a cached / fake PVGIS response, no network), then restructure.
+
 ## Simulation batch (user spec, 2026-11-13; done: 12 runs tagged `batch-2026-11-13`)
 
 Delete every saved run in `runs/` first, then simulate the whole of 2025 with:
