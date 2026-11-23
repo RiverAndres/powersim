@@ -14,8 +14,11 @@ QUARTERS = 4 * PERIODS  # periods of the (quarter-hourly) model
 
 def make_pv(power) -> Photovoltaic:
     power = power if isinstance(power, list) else [power] * PERIODS
-    pv = Photovoltaic(name="pv")
-    pv.production = pd.DataFrame({"power": power}, index=time_index(len(power)))
+    pv = Photovoltaic.from_profile(
+        pd.DataFrame({"power": power}, index=time_index(len(power))),
+        peak_power=max(max(power), 1),
+        name="pv",
+    )
     return pv
 
 
@@ -87,18 +90,6 @@ def test_downward_band_can_be_backed_by_curtailing_pv():
 
     assert values(optimizer.model.Band_down_Milp_AFRR).min() >= 4 - TOL
     assert ts["P_excess_voluntary"].sum() > 0
-
-
-def test_night_consumption_cannot_be_curtailed():
-    """Negative production (plant consumption) stays: curtailment is capped at max(prod, 0)."""
-    battery = Battery(capacity=8, rte=1, c_rate=0.25, soc_initial=0.5, name="bat")
-    optimizer, ts = solve(
-        make_system([-0.1, 2.0, 2.0, -0.1], battery), [make_day_ahead([50] * PERIODS)]
-    )
-
-    curtail = values(optimizer.model.P_curtail_pv)
-    assert curtail.iloc[0] == pytest.approx(0.0, abs=TOL)
-    assert curtail.iloc[3] == pytest.approx(0.0, abs=TOL)
 
 
 def test_run_stores_the_split():

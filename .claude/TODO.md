@@ -141,27 +141,48 @@ cycle limits no longer add mode binaries (see `CLAUDE.md`, "Cycles").
 the `sizing` indicators (task version 7) and the dashboard daily cycles / limit check all use
 `runs._series.plant_cycles`, the model definition.
 
-## Domain: review the whole `Photovoltaic` class (user, 2026-11-19)
+## Domain: `Photovoltaic` class (user, 2026-11-19) — done 2026-11-20
 
-The user wrote it long ago in a hurry and patched it as problems appeared, with no clear
-structure; they want it reviewed as a whole and restructured (`powersim/assets/modules.py`).
-Found at a first look (not fixed):
+**Goal (user):** the user either gives their own production curve or has it looked up from
+coordinates and a few parameters.
 
-- `tilt` and `tracker` are stored (and shown in `__str__` / `__repr__` and in the dashboard
-  Plant card) but **not used**: the PVGIS calls pass `surface_tilt=self.latitude` and no
-  tracking type, so a tilted or tracking plant is simulated as fixed at latitude tilt.
-- `_calculate_production(start, end)` duplicates the PVGIS call of
-  `_calculate_percentile_production` and is not used anywhere.
-- `get_production` / `set_production`: default dates in 2001, docstring type of `percentile`
-  is wrong (`Literal[str, bool]`), the percentile year (P50...) is built from the PVGIS history
-  and then laid over the requested dates (`_rearrange_production_to_dates`): check leap years,
-  time zone and the quarter-hourly alignment done later by `presetup.align_generators`.
-- PVGIS downloads go through `powersim/utils/cache.py` (`@df_cache`): check the cache key
-  includes every parameter that changes the result.
-- Same file: `Battery.__post_init__` is a dataclass leftover (the class is not a dataclass).
+**Done (2026-11-20):** new class as designed with the user (see CLAUDE.md "Photovoltaic"):
+`Photovoltaic(peak_power, latitude, longitude, nominal_power, tracker, name)`,
+`get_production()` (PVGIS-SARAH3 instants interpolated to quarter-hours (2026-11-23), all years
+averaged per quarter-hour, 0 below 5 degrees of sun elevation, `PERFORMANCE_FACTOR` per
+tracker, clipped at nominal), `from_profile()` (at most one year, naive = Madrid time, whole
+year = typical year of any simulated year, laid in UTC, 29 Feb from 28 Feb; shorter = must
+cover the simulation), `production_on()` used by the presetup, `equivalent_hours`. Removed:
+tilt / azimuth / losses / percentile / dates, `set_production`, dead code, negative production,
+`Battery.__post_init__`. Cache keyed on (latitude, longitude, tracker), 30 days. Run inputs
+changed (`SCHEMA_VERSION` 5), dashboard Plant card updated. Tests: `tests/test_photovoltaic.py`
+(fake PVGIS, no network).
 
-First step when starting: tests that pin the current behaviour (production of a known case
-from a cached / fake PVGIS response, no network), then restructure.
+`PERFORMANCE_FACTOR`: one value for every tracker type (set by the user, 2026-11-20).
+
+Ideas left out on purpose (simple model, user 2026-11-19): PVGIS own PV calculation
+(temperature), P90 / other percentiles, energy-preserving 15 min shape, degradation.
+
+## Domain: consumption and plant auxiliary services classes (user, 2026-11-19)
+
+Two new domain modules (with their `Milp_*` child classes, `module_map`, exports, tests and
+README), so that no generator carries consumption as negative production:
+
+- **Consumption** (a load behind the meter: e.g. an industrial consumer next to the plant):
+  a power profile (MW, >= 0) that the plant must supply from its modules or the grid.
+- **Auxiliary services** of the plant (transformer no-load losses, BESS HVAC, PV night
+  consumption, control...): consumption caused by the plant itself, fixed or depending on its
+  operation (to define with the user: fixed profile, share of the power, per asset).
+
+To decide / check when starting:
+- Today, without batteries the balance is `generation == P_export / efficiency` and
+  `plant_max_buy = 0` (presetup), so the plant cannot import: any consumption makes a
+  battery-less model infeasible. The balance, `P_import`,
+  `plant_max_buy` / `plant_max_sell` and the reserve unit limits must include the loads.
+- Where the loads sit with respect to `System.efficiency` (modules side or meter side) and
+  whether consumption may be curtailed / is flexible (first version: fixed, not curtailable).
+- Run storage (new `P_consumption` / `P_auxiliary` series, `SCHEMA_VERSION` bump), indicators
+  and dashboard flows (Sankey, energy list) must show them.
 
 ## Simulation batch (user spec, 2026-11-13; done: 12 runs tagged `batch-2026-11-13`)
 

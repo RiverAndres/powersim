@@ -40,10 +40,3 @@ def test_unknown_optimizer_argument_gives_clear_error():
     system = System(capacity_buy=10, capacity_sell=10, efficiency=1.0)
     with pytest.raises(TypeError, match="PerfectOptimizer"):
         PerfectOptimizer(system, [make_day_ahead([50] * 4)], unknown_option=1)
-
-
-def test_photovoltaic_without_name_needs_its_parameters():
-    with pytest.raises(ValueError, match="required when name is not given"):
-        Photovoltaic(peak_power=1, latitude=40)
-    assert Photovoltaic(name="from_file").name == "from_file"
-    assert Photovoltaic(peak_power=1, latitude=40, longitude=-3).name == "PV1LAT40LON-3"

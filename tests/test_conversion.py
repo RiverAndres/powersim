@@ -19,8 +19,11 @@ def make_system(with_battery: bool = True, with_pv: bool = False) -> System:
     if with_battery:
         system.add_module(Battery(capacity=10, rte=0.9, c_rate=0.5, name="bat"))
     if with_pv:
-        pv = Photovoltaic(name="pv")
-        pv.production = pd.DataFrame({"power": [0, 2, 4, 6, 6, 4, 2, 0]}, index=time_index(8))
+        pv = Photovoltaic.from_profile(
+            pd.DataFrame({"power": [0, 2, 4, 6, 6, 4, 2, 0]}, index=time_index(8)),
+            peak_power=max(max([0, 2, 4, 6, 6, 4, 2, 0]), 1),
+            name="pv",
+        )
         system.add_module(pv)
     return system
 

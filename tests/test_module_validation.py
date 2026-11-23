@@ -62,7 +62,11 @@ def test_system_accepts_no_grid_purchases():
     ("kwargs", "message"),
     [
         ({"peak_power": 0}, "peak_power must be > 0"),
-        ({"losses": 1.5}, r"losses must be in \[0, 1\]"),
+        ({"nominal_power": -1}, "nominal_power must be > 0"),
+        ({"latitude": 95}, r"latitude must be in \[-90, 90\]"),
+        ({"longitude": 200}, r"longitude must be in \[-180, 180\]"),
+        ({"longitude": None}, "both latitude and longitude"),
+        ({"tracker": "N-S"}, "tracker must be one of"),
     ],
 )
 def test_photovoltaic_rejects_impossible_values(kwargs, message):

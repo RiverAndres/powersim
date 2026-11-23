@@ -73,9 +73,10 @@ class PowerLimits:
 
 
 def align_generators(system: System, index: pd.DatetimeIndex) -> None:
-    """Reindex the production of every generator to ``index`` (forward fill)."""
+    """Lay the production of every generator on ``index`` (``Photovoltaic.production_on``: a
+    typical year repeated by calendar date, a shorter profile checked to cover ``index``)."""
     for generator in system.generators:
-        generator.production = generator.production.reindex(index, method="ffill")
+        generator.production = generator.production_on(index)
 
 
 def power_limits(system: System, index: pd.DatetimeIndex) -> PowerLimits:

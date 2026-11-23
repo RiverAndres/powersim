@@ -61,7 +61,8 @@ Approximate, as context:
 
 - **Plant**: one `spec_card` with groups ordered physical → markets → time (user request,
   2026-11-09): Grid connection (export / import capacity, efficiency), one PV group per
-  generator (peak power, location, orientation, tracker, performance factor = input `losses`),
+  generator (peak power, nominal power + DC/AC, location, tracker (PVGIS only), production source,
+  equivalent hours of a typical year; runs before schema 5 show orientation and `losses` instead),
   one Battery group per battery (power with min, capacity, duration, RTE, usable / initial SOC,
   cycle limits), Markets (one row per market, params such as the aFRR max band), Period
   (dates, days). Resolution removed (the status row shows it). Observed maximum when a rating

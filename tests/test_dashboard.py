@@ -933,6 +933,34 @@ def test_plant_groups(pv_run):
     assert "spec-card" in card.className
 
 
+def test_pv_group_of_schema_5_inputs():
+    """PV inputs since run schema 5: nominal power, tracker, source and equivalent hours."""
+    generator = {
+        "peak_power": 6,
+        "nominal_power": 5,
+        "latitude": 37.4,
+        "longitude": -5.9,
+        "tracker": "single_axis",
+        "name": "PV6N5",
+        "source": "pvgis",
+        "typical_year": True,
+        "equivalent_hours": 2104.6,
+    }
+    (pv,) = viz.pv_groups({"generators": [generator]}, pd.DataFrame())
+    assert rows_of(pv) == {
+        "Peak power": "6 MW",
+        "Nominal power": "5 MW · DC/AC 1.20",
+        "Location": "37.4° N · 5.9° W",
+        "Tracker": "single axis",
+        "Production": "PVGIS typical year (P50)",
+        "Equivalent hours": "2,105 h",
+    }
+
+    profile = {**generator, "source": "profile", "typical_year": False, "equivalent_hours": None}
+    profile_rows = rows_of(viz.pv_groups({"generators": [profile]}, None)[0])
+    assert "Equivalent hours" not in profile_rows and "Tracker" not in profile_rows
+
+
 def test_spec_card():
     card = spec_card(
         [

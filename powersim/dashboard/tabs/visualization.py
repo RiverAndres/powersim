@@ -358,9 +358,13 @@ def grid_group(inputs: dict, data: pd.DataFrame) -> dict:
     return {"title": "Grid connection", "color": NODE_COLORS["grid"], "rows": rows}
 
 
+PV_SOURCES = {"pvgis": "PVGIS typical year (P50)", "profile": "User profile"}
+
+
 def pv_groups(inputs: dict, data: pd.DataFrame) -> list[dict]:
-    """One group per PV generator: peak power, location, orientation, tracker and performance
-    factor (the ``losses`` input, which multiplies the PV output). Missing values are skipped."""
+    """One group per PV generator: peak and nominal power (DC/AC ratio), location, tracker,
+    production source and equivalent hours (a typical year only). Runs before schema 5 show
+    their orientation and performance factor (``losses``) instead. Missing values are skipped."""
     generators = inputs.get("generators") or [{}]
     groups = []
     for generator in generators:
@@ -369,6 +373,10 @@ def pv_groups(inputs: dict, data: pd.DataFrame) -> list[dict]:
             rows.append(stat_row("Peak power", _fmt(generator["peak_power"], "MW")))
         elif len(generators) == 1:
             rows.append(_rated_or_observed("Peak power", None, data, "P_generation", "Max output"))
+        peak, nominal = generator.get("peak_power"), generator.get("nominal_power")
+        if nominal is not None:
+            ratio = f" · DC/AC {peak / nominal:.2f}" if peak else ""
+            rows.append(stat_row("Nominal power", _fmt(nominal, "MW") + ratio))
         lat, lon = generator.get("latitude"), generator.get("longitude")
         if lat is not None and lon is not None:
             rows.append(
@@ -385,8 +393,20 @@ def pv_groups(inputs: dict, data: pd.DataFrame) -> list[dict]:
         )
         if orientation:
             rows.append(stat_row("Orientation", orientation))
-        if "tracker" in generator:
-            rows.append(stat_row("Tracker", str(generator["tracker"] or "fixed")))
+        if "tracker" in generator and generator.get("source") != "profile":  # PVGIS only
+            tracker = str(generator["tracker"] or "fixed").replace("_", " ")
+            rows.append(stat_row("Tracker", tracker))
+        source = PV_SOURCES.get(generator.get("source"))
+        if source:
+            rows.append(stat_row("Production", source))
+        if generator.get("equivalent_hours") is not None:
+            rows.append(
+                stat_row(
+                    "Equivalent hours",
+                    f"{generator['equivalent_hours']:,.0f} h",
+                    title="Annual energy / peak power (MWh/MWp) of the typical year",
+                )
+            )
         if generator.get("losses") is not None:
             rows.append(
                 stat_row(

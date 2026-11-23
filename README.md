@@ -218,6 +218,49 @@ The maximum power output is derived as `capacity * c_rate`.
 
 Parameters are checked when the battery is created: impossible values (negative capacity, fractions outside 0-1...) and incoherent SOC settings (`soc_initial` outside `[1 - dod, soc_max]`, an empty SOC range, an `rsoc` range outside it) raise `ValueError`. Cycle limits out of order (daily ≥ monthly average ≥ yearly average) and `min_power_output` without `rsoc` give a warning.
 
+### Photovoltaic
+
+A simple model on purpose: for a real plant or a more precise estimate, give your own
+production curve.
+
+```python
+from powersim import Photovoltaic
+
+# Looked up in PVGIS (cached on disk): a synthetic P50-type year at the location
+pv = Photovoltaic(
+    peak_power=6, nominal_power=5, latitude=37.4, longitude=-5.99, tracker="single_axis"
+).get_production()
+pv.equivalent_hours  # annual energy / peak power (MWh/MWp)
+
+# Your own curve (MW, >= 0)
+pv = Photovoltaic.from_profile(production, peak_power=6, nominal_power=5, name="pv001")
+```
+
+| Parameter | Description |
+|---|---|
+| `peak_power` | Peak power of the modules (MWp, DC) |
+| `nominal_power` | Nominal power of the inverters (MW, AC); the production never exceeds it. Default: `peak_power` |
+| `latitude`, `longitude` | Location in degrees, needed by `get_production()` |
+| `tracker` | `None` (fixed, facing south at the PVGIS optimum tilt, default), `"single_axis"` (horizontal north-south axis) or `"dual_axis"` |
+| `name` | Plant name (generated from its parameters if omitted) |
+
+- `get_production()`: irradiance on the panel plane of every PVGIS-SARAH3 year (PVGIS gives one
+  instantaneous value per hour, interpolated to every quarter-hour so sunrise and sunset ramp
+  smoothly), averaged quarter-hour by quarter-hour into one typical year, times
+  `peak_power / 1000` and a performance factor per tracker type, limited to `nominal_power`,
+  and 0 while the sun is less than 5° above the horizon.
+- `Photovoltaic.from_profile(profile, peak_power, nominal_power=None, name=None)`: a Series (or a
+  one-column / `power` column DataFrame) of at most **one year**, hourly, half-hourly or
+  quarter-hourly. Dates without time zone are Madrid time, like `esios_request` (the hours of
+  the daylight saving changes are filled from their neighbours). Values without dates must be a
+  whole year (8760 / 8784 hourly or 35040 / 35136 quarter-hourly values) starting on 1 January
+  00:00. Negative or missing values raise; values above `nominal_power` are clipped with a
+  warning. Your data is not modified.
+- A **whole year** is the typical year of every simulated year, whatever its own year: it is
+  laid by calendar date and time (in UTC, so the daylight saving changes do not shift it), and
+  29 February takes the values of 28 February when the profile year is not a leap year. A
+  **shorter** profile must cover the simulated period.
+
 ### Markets
 
 A market (`Market`) holds the datasets needed to model it. `get_info` downloads them from ESIOS and returns the market itself:
@@ -265,7 +308,7 @@ optimizer.solve(solver_options=None, tee=True)
 ```
 
 - `precision`: relative optimality gap in % (`mip_rel_gap`), default 1 %.
-- `solver_options`: HiGHS options that override the defaults (`{"parallel": "on", "threads": 12, "mip_heuristic_effort": 0.5}` plus the gap), e.g. `{"threads": 4, "time_limit": 1800}`. They are stored in the run. With `time_limit`, if the limit is reached the best solution found is used, with a warning that gives its gap.
+- `solver_options`: HiGHS options that override the defaults (`{"parallel": "off", "threads": 12, "mip_heuristic_effort": 0.5}` plus the gap; `"parallel": "on"` makes HiGHS use its parallel dual simplex for LPs, which can get stuck near the optimum on large models), e.g. `{"threads": 4, "time_limit": 1800}`. They are stored in the run. With `time_limit`, if the limit is reached the best solution found is used, with a warning that gives its gap.
 - `tee`: print the solver log; turn it off when running several simulations at once.
 
 The solver metadata of the run (`solver.json`) includes the model build time, the solve time, the best bound and the final gap.

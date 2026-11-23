@@ -69,7 +69,7 @@ Strict separation between **what is studied** (domain) and **how it is optimized
   Checks that validate the simulation/optimizer (balance, model limits) go to the **Developer**
   tab (user-only, for debugging), never to the analysis tabs.
 - `powersim/utils/cache.py`: disk cache (`%TEMP%/powersim_cache`) for the PVGIS downloads of
-  `Photovoltaic`. ESIOS data is cached by `esios_request` itself (`use_cache`), not here.
+  `Photovoltaic` (`pvgis_instants`, the raw PVGIS instants, keyed only on latitude, longitude and tracker). ESIOS data is cached by `esios_request` itself (`use_cache`), not here.
 
 ### Contract of the `Milp_*` classes
 
@@ -88,7 +88,9 @@ domain name (`"AFRR"`).
 `solve(solver_options=None, tee=True)` (user, 2026-11-16): HiGHS options merged over
 `DEFAULT_SOLVER_OPTIONS` (includes `mip_heuristic_effort` 0.5, user 2026-11-19: the default 0.05
 left long MILP runs stuck above the gap for hours after the root node; HiGHS ignores it for an
-LP) + `mip_rel_gap` from `precision`, stored in the run
+LP; and `parallel` "off", user 2026-11-20: "on" forces HiGHS's parallel dual simplex (PAMI, even
+over `simplex_strategy`), which got stuck forever near the optimum of a 2025 year with a 4 h aFRR
+guarantee, solved by the serial dual simplex in 167 s) + `mip_rel_gap` from `precision`, stored in the run
 (`optimizer_params.solver_options`); with `time_limit` the best solution found is kept (warning
 with its gap), no solution raises. HiGHS fixes its thread pool per process: `_set_highs_threads`
 resets it when `threads` changes (otherwise Pyomo fails with an invalid `iteration_count`; the
@@ -197,7 +199,7 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   back later. Simultaneous buy and sell inside one market is still allowed (postponed by the
   user).
 - Curtailment (user, 2026-11-13): free in every period, owned by each generator
-  (`Milp_Photovoltaic.components`: `P_curtail_<name>[t]` in `[0, max(production, 0)]`,
+  (`Milp_Photovoltaic.components`: `P_curtail_<name>[t]` in `[0, production]`,
   `P_gen_<name>[t]` = production - curtailment enters the balance; no system-level excess
   variable). The run stores `P_excess` (total) split in the results (`split_curtailment`, not a
   model decision) into `P_excess_forced` = min(curtailed, available - capacity_sell /
@@ -205,6 +207,21 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   `P_excess_voluntary` = the rest (negative prices, backing a downward band...). E.g. 20 MW
   available, connection 10, all curtailed: 10 forced + 10 voluntary. The forced part ignores the
   battery on purpose (its free room depends on the model's own decisions).
+- `Photovoltaic` (user, 2026-11-20): a simple model on purpose (real plants: the user's own
+  curve). Two sources: `get_production()` (PVGIS-SARAH3 plane-of-array irradiance of every
+  year; PVGIS gives instantaneous values at HH:10 UTC, interpolated linearly at the middle of
+  each quarter-hour (user, 2026-11-23: holding the HH:10 value for the whole hour cut sunset
+  hours short and pushed the profile ~20 min late; annual energy unchanged); mean per calendar
+  quarter-hour = synthetic P50 year, 0 while the sun is below `MIN_SUN_ELEVATION` = 5 degrees
+  (user, 2026-11-23), x `peak_power / 1000` x
+  `PERFORMANCE_FACTOR[tracker]`, clipped at `nominal_power`; fixed plants at the PVGIS optimum
+  tilt facing south) and `Photovoltaic.from_profile()`. Production is always >= 0 (plant
+  consumption goes to the future consumption classes, see TODO). User profiles: at most one
+  year; naive dates are Madrid time (as `esios_request`); a whole year is the typical year of
+  every simulated year whatever its own year, laid by calendar date and time **in UTC**
+  (29 February = 28 February when the profile has none); a shorter profile must cover the
+  simulation. `presetup.align_generators` calls `production_on(index)`. `equivalent_hours` =
+  energy of a 365-day typical year (AC, after the nominal clipping) / peak power.
 - Intraday liquidity: `(P_sell + P_buy) x dt <= e_pmi` (traded energy in MWh).
 - The model is always quarter-hourly (user, 2026-11-13): `presetup.align_markets` puts every
   dataset of the copies on one 15 min index spanning all datasets. Conversion by dataset kind

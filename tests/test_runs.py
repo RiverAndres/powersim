@@ -95,7 +95,7 @@ def test_inputs_and_solver_are_recorded(afrr_run):
         "precision": 1,
         "solver_options": {
             "mip_rel_gap": 0.01,
-            "parallel": "on",
+            "parallel": "off",
             "threads": 12,
             "mip_heuristic_effort": 0.5,
         },

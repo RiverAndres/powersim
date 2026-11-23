@@ -222,8 +222,11 @@ def test_band_up_includes_pv_output_and_efficiency():
     from powersim import Photovoltaic
 
     system = _small_battery_system(efficiency=0.9)
-    pv = Photovoltaic(name="pv")
-    pv.production = pd.DataFrame({"power": [0.0, 2.0, 4.0, 0.0]}, index=time_index(4))
+    pv = Photovoltaic.from_profile(
+        pd.DataFrame({"power": [0.0, 2.0, 4.0, 0.0]}, index=time_index(4)),
+        peak_power=max(max([0.0, 2.0, 4.0, 0.0]), 1),
+        name="pv",
+    )
     system.add_module(pv)
     afrr = make_afrr(time_index(4), p_up=50)
 

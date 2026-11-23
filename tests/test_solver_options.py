@@ -22,7 +22,7 @@ def test_default_solver_options_are_stored():
     params = optimizer.results.metadata["optimizer_params"]
     assert params["solver_options"] == {
         "mip_rel_gap": 0.01,
-        "parallel": "on",
+        "parallel": "off",
         "threads": 12,
         "mip_heuristic_effort": 0.5,
     }
@@ -39,7 +39,7 @@ def test_solver_options_override_the_defaults():
 
     options = optimizer.results.metadata["optimizer_params"]["solver_options"]
     assert options["threads"] == 2 and options["mip_rel_gap"] == 0.001
-    assert options["parallel"] == "on"
+    assert options["parallel"] == "off"
 
 
 def test_user_heuristic_effort_overrides_the_default():

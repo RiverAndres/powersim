@@ -13,8 +13,11 @@ from powersim.optimizers.presetup import guarantee_windows
 
 
 def make_pv(power: list[float]) -> Photovoltaic:
-    pv = Photovoltaic(name="pv")
-    pv.production = pd.DataFrame({"power": power}, index=time_index(len(power)))
+    pv = Photovoltaic.from_profile(
+        pd.DataFrame({"power": power}, index=time_index(len(power))),
+        peak_power=max(max(power), 1),
+        name="pv",
+    )
     return pv
 
 

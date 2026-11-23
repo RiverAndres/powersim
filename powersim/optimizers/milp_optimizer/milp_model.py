@@ -35,7 +35,11 @@ from .milp_modules import Milp_System
 # above the gap after the root node, and the branch and bound then barely improves for hours; 0.5
 # lets the root node run a second sub-MIP that usually closes it (2025 data, 3 months with aFRR
 # guarantee and resting_period: > 2 h -> 259 s, gap 0.54 %).
-DEFAULT_SOLVER_OPTIONS = {"parallel": "on", "threads": 12, "mip_heuristic_effort": 0.5}
+# parallel "off" (user, 2026-11-20): "on" makes HiGHS solve LPs with its parallel dual simplex
+# (PAMI, it also overrides simplex_strategy), which got stuck for good near the optimum (unstable
+# factorization, no more pivots) on a 2025 year with a 4 h aFRR guarantee; the serial dual
+# simplex solved it in 167 s.
+DEFAULT_SOLVER_OPTIONS = {"parallel": "off", "threads": 12, "mip_heuristic_effort": 0.5}
 
 # HiGHS fixes its thread pool on the first solve of a process and rejects another ``threads``
 # later (the error surfaces in Pyomo as an invalid ``iteration_count``): reset it when it changes.

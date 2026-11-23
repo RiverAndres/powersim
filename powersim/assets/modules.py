@@ -2,6 +2,7 @@ import copy
 import warnings
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 import pvlib
 
@@ -20,246 +21,381 @@ class Module:
         return new
 
 
+# Dates without a time zone are read in this zone, the same convention as esios_request.
+LOCAL_TZ = "Europe/Madrid"
+
+# PVGIS request parameters of each tracker type (``Photovoltaic(tracker=...)``).
+TRACKERS: dict[str | None, dict] = {
+    None: {"trackingtype": 0, "optimal_surface_tilt": True, "surface_azimuth": 180},  # fixed
+    "single_axis": {"trackingtype": 1, "surface_tilt": 0},  # horizontal north-south axis
+    "dual_axis": {"trackingtype": 2},
+}
+
+# Share of the plane-of-array irradiance turned into AC output (temperature, soiling, wiring,
+# inverter...). One factor for every tracker type: PVGIS gives the differences between them.
+PERFORMANCE_FACTOR: dict[str | None, float] = {
+    None: 0.770,
+    "single_axis": 0.770,
+    "dual_axis": 0.770,
+}
+
+# Steps accepted in a production profile: the model is quarter-hourly.
+PROFILE_STEPS = (pd.Timedelta("15min"), pd.Timedelta("30min"), pd.Timedelta("1h"))
+
+# Undated profiles: a whole year by its length (values, step, year used to date it).
+UNDATED_YEARS = {
+    8760: ("1h", 2001),
+    8784: ("1h", 2000),
+    35040: ("15min", 2001),
+    35136: ("15min", 2000),
+}
+
+PVGIS_CACHE_SECONDS = 30 * 86400
+
+
+# Resolution of the PVGIS production: the model's (quarter-hourly).
+PVGIS_STEP = pd.Timedelta("15min")
+
+# PVGIS production is 0 while the sun is lower than this (degrees above the horizon, with
+# refraction, at the middle of each quarter-hour). User, 2026-11-23: the interpolated PVGIS
+# values and its ideal tracker overstate the output with a grazing sun (before sunrise even).
+MIN_SUN_ELEVATION = 5.0
+
+
+@df_cache(ttl_seconds=PVGIS_CACHE_SECONDS)
+def pvgis_instants(latitude: float, longitude: float, tracker: str | None) -> pd.DataFrame:
+    """Plane-of-array irradiance (W/m2, column ``irradiance``) of every year of PVGIS-SARAH3 at
+    the location, on the plane of ``tracker`` (see ``TRACKERS``), as PVGIS gives it: one
+    instantaneous value per hour, stamped in UTC at HH:10 (SARAH). Cached on disk."""
+    data, _ = pvlib.iotools.get_pvgis_hourly(
+        latitude=latitude,
+        longitude=longitude,
+        raddatabase="PVGIS-SARAH3",
+        components=False,
+        usehorizon=True,
+        outputformat="json",
+        **TRACKERS[tracker],
+    )
+    return data["poa_global"].astype(float).clip(lower=0).to_frame("irradiance")
+
+
+def pvgis_irradiance(latitude: float, longitude: float, tracker: str | None) -> pd.DataFrame:
+    """Quarter-hourly plane-of-array irradiance (W/m2, column ``irradiance``) of every PVGIS
+    year, indexed in UTC at the start of each quarter-hour: the instantaneous PVGIS values
+    (``pvgis_instants``) interpolated linearly at the middle of each quarter-hour, so sunrise
+    and sunset ramp up and down instead of holding the HH:10 value for the whole hour."""
+    return quarter_hourly(pvgis_instants(latitude, longitude, tracker)["irradiance"]).to_frame(
+        "irradiance"
+    )
+
+
+def quarter_hourly(instants: pd.Series) -> pd.Series:
+    """``instants`` (instantaneous values, UTC) interpolated linearly at the middle of every
+    quarter-hour between the first and the last instant's hours; indexed at the start of each
+    quarter-hour. Beyond the first / last instant the nearest value holds."""
+    grid = pd.date_range(
+        instants.index[0].floor("h"),
+        instants.index[-1].floor("h") + pd.Timedelta("45min"),
+        freq=PVGIS_STEP,
+    )
+    middles = (grid + PVGIS_STEP / 2).asi8
+    values = np.interp(middles, instants.index.asi8, instants.to_numpy())
+    return pd.Series(values, index=grid)
+
+
+def sun_elevation(index: pd.DatetimeIndex, latitude: float, longitude: float) -> np.ndarray:
+    """Apparent sun elevation (degrees, with refraction) at the middle of each quarter-hour
+    starting at ``index`` (UTC)."""
+    middles = index + PVGIS_STEP / 2
+    position = pvlib.solarposition.get_solarposition(middles, latitude, longitude)
+    return position["apparent_elevation"].to_numpy()
+
+
+def typical_year(irradiance: pd.Series) -> pd.Series:
+    """Synthetic P50-type year: for each period of the year (month, day, hour, minute), the mean
+    of every year in ``irradiance``. Dated on the leap year 2000 (UTC), so 29 February is
+    included (the mean of the leap years)."""
+    index = irradiance.index
+    mean = irradiance.groupby([index.month, index.day, index.hour, index.minute]).mean()
+    month, day, hour, minute = (mean.index.get_level_values(level) for level in range(4))
+    dates = pd.to_datetime(
+        {"year": 2000, "month": month, "day": day, "hour": hour, "minute": minute}, utc=True
+    )
+    return pd.Series(mean.to_numpy(), index=pd.DatetimeIndex(dates)).sort_index()
+
+
+def profile_step(power: pd.Series) -> pd.Timedelta:
+    return pd.Timedelta(power.index[1] - power.index[0])
+
+
+def is_full_year(power: pd.Series) -> bool:
+    """``power`` (regular, UTC) spans exactly one year: it can be used as a typical year."""
+    step = profile_step(power)
+    return power.index[-1] + step == power.index[0] + pd.DateOffset(years=1)
+
+
+def read_profile(profile) -> pd.Series:
+    """User production profile (MW) as a regular UTC series of at most one year.
+
+    ``profile``: a Series, a one-column DataFrame (or one with a ``power`` column) or a
+    sequence of numbers. Without dates it must be a whole year (8760 / 8784 hourly or 35040 /
+    35136 quarter-hourly values) starting on 1 January 00:00 local time. Dates without a time
+    zone are local time (``LOCAL_TZ``, as esios_request): the hours that do not exist or repeat
+    at the daylight saving changes are dropped and filled in again from their neighbours (they
+    fall at night).
+    """
+    if isinstance(profile, pd.DataFrame):
+        if "power" in profile:
+            profile = profile["power"]
+        elif profile.shape[1] == 1:
+            profile = profile.iloc[:, 0]
+        else:
+            raise ValueError(
+                "A DataFrame profile needs a 'power' column or a single column, "
+                f"got {list(profile.columns)}."
+            )
+    if not isinstance(profile, pd.Series):
+        profile = pd.Series(np.asarray(profile, dtype=float))
+    power = profile.astype(float)
+    if not isinstance(power.index, pd.DatetimeIndex):
+        if len(power) not in UNDATED_YEARS:
+            raise ValueError(
+                "A profile without dates must be a whole year: 8760 or 8784 hourly values, or "
+                f"35040 or 35136 quarter-hourly values; got {len(power)}."
+            )
+        step, year = UNDATED_YEARS[len(power)]
+        start = pd.Timestamp(year=year, month=1, day=1)
+        power.index = pd.date_range(start, periods=len(power), freq=step)
+    if power.isna().any():
+        raise ValueError("The production profile has missing values (NaN).")
+    if (power < 0).any():
+        raise ValueError(
+            "PV production must be >= 0: the plant consumption is not part of the generator "
+            "(clip the profile at 0 if it is only measuring noise)."
+        )
+    if power.index.has_duplicates:
+        raise ValueError("The production profile has repeated timestamps.")
+    return _regular_utc(power.sort_index())
+
+
+def _regular_utc(power: pd.Series) -> pd.Series:
+    """``power`` on a regular UTC grid of at most one year (see ``read_profile``)."""
+    local = power.index.tz is None
+    if local:
+        index = power.index.tz_localize(LOCAL_TZ, ambiguous="NaT", nonexistent="NaT")
+        power = pd.Series(power.to_numpy(), index=index)[index.notna()]
+    power.index = power.index.tz_convert("UTC")
+    if len(power) < 2:
+        raise ValueError("The production profile needs at least two values.")
+
+    step = power.index.to_series().diff().mode().iloc[0]
+    if step not in PROFILE_STEPS:
+        raise ValueError(
+            f"The production profile must be quarter-hourly, half-hourly or hourly; got {step}."
+        )
+    grid = pd.date_range(power.index[0], power.index[-1], freq=step)
+    if not power.index.isin(grid).all():
+        raise ValueError(f"The production profile is not on a regular {step} step.")
+    if grid[-1] + step > grid[0] + pd.DateOffset(years=1):
+        raise ValueError(
+            "The production profile spans more than one year "
+            f"({grid[0]} to {grid[-1]} UTC). Give at most one year: a whole year is used as "
+            "the typical year of every simulated year."
+        )
+    missing = len(grid) - len(power)
+    if missing:
+        # Only the hours lost at the daylight saving changes of a local-time profile.
+        offset = grid.tz_convert(LOCAL_TZ).tz_localize(None) - grid.tz_localize(None)
+        changes = int((np.diff(offset.to_numpy()) != np.timedelta64(0)).sum())
+        allowed = changes * int(pd.Timedelta("2h") / step) if local else 0
+        if missing > allowed:
+            raise ValueError(
+                f"The production profile has {missing} missing timestamps on its {step} step."
+            )
+        power = power.reindex(grid).interpolate(method="time")
+    return power
+
+
 class Photovoltaic(Module):
     """
-    Photovoltaic power plant.
+    Photovoltaic plant. Its production (MW, always >= 0) comes from one of two sources:
 
-    :var peak_power: Description
-    :vartype peak_power: float
-    :var latitude: Description
-    :vartype latitude: float
-    :var longitude: Description
-    :vartype longitude: float
-    :var tracker: Description
-    :vartype tracker: Literal["None","N-S","E-W","Both"]
+    - ``get_production()``: looked up in PVGIS from the location and the tracker type, as a
+      synthetic P50-type year (mean of every PVGIS year, hour by hour) times a performance
+      factor. A simple estimate on purpose.
+    - ``Photovoltaic.from_profile(...)``: the user's own curve, for real plants or more precise
+      estimates.
 
-    Methods
-    ----------
+    A whole-year production is a typical year, repeated in every simulated year by calendar
+    date (UTC, so the daylight saving changes do not move it; 29 February takes the values of
+    28 February when the typical year has none). A shorter one must cover the simulated
+    period.
 
-    Returns
-    ----------
-    Photovoltaic object
-        * self.production
-        * self.ehpp
+    :param peak_power: Peak power of the modules (MWp, DC).
+    :param latitude: Latitude in degrees (north positive). Needed by ``get_production``.
+    :param longitude: Longitude in degrees (east positive). Needed by ``get_production``.
+    :param nominal_power: Nominal power of the inverters (MW, AC); the production never exceeds
+        it. Defaults to ``peak_power``.
+    :param tracker: ``None`` (fixed, facing south at the PVGIS optimum tilt), ``"single_axis"``
+        (horizontal north-south axis) or ``"dual_axis"``.
+    :param name: Name of the plant; built from the parameters when not given.
 
+    After the production is set:
+
+    - ``production``: DataFrame with a ``power`` column (MW), indexed in UTC.
+    - ``source``: ``"pvgis"`` or ``"profile"``.
+    - ``typical_year``: the production is a whole year (repeated in every simulated year).
+    - ``equivalent_hours``: annual energy over the peak power (MWh/MWp, a 365-day year), only
+      for a typical year.
     """
 
     def __init__(
         self,
-        peak_power: float | None = None,
+        peak_power: float,
         latitude: float | None = None,
         longitude: float | None = None,
+        nominal_power: float | None = None,
         tracker: str | None = None,
-        tilt: float | None = None,
-        azimuth: float = 180,
-        losses: float = 0.85,
         name: str | None = None,
     ):
-        if name is None and None in (peak_power, latitude, longitude):
-            raise ValueError(
-                "peak_power, latitude and longitude are required when name is not given."
-            )
         _positive("peak_power", peak_power)
-        _fraction("losses", losses)
+        _positive("nominal_power", nominal_power)
+        if (latitude is None) != (longitude is None):
+            raise ValueError("Give both latitude and longitude, or neither.")
+        if latitude is not None and not -90 <= latitude <= 90:
+            raise ValueError(f"latitude must be in [-90, 90], got {latitude}.")
+        if longitude is not None and not -180 <= longitude <= 180:
+            raise ValueError(f"longitude must be in [-180, 180], got {longitude}.")
+        if tracker not in TRACKERS:
+            raise ValueError(f"tracker must be one of {list(TRACKERS)}, got {tracker!r}.")
 
         self.peak_power = peak_power
+        self.nominal_power = nominal_power if nominal_power is not None else peak_power
         self.latitude = latitude
         self.longitude = longitude
         self.tracker = tracker
-        self.tilt = tilt if tilt is not None else latitude
-        self.azimuth = azimuth
-        self.losses = losses
-        self.name = (
-            name or f"PV{str(self.peak_power)}LAT{str(self.latitude)}LON{str(self.longitude)}"
-        )
+        self.name = name or self._default_name()
 
         self.production = None
+        self.source = None
+        self.typical_year = None
+        self.equivalent_hours = None
+
+    def _default_name(self) -> str:
+        name = f"PV{self.peak_power}N{self.nominal_power}"
+        if self.latitude is not None:
+            name += f"T{self.tracker or 'fixed'}LAT{self.latitude}LON{self.longitude}"
+        return name
 
     def __str__(self):
         return f"""\
-Photovoltaic; Name {self.name} ; Peak power {self.peak_power} MWp ; Lat {self.latitude}º ; Lon {self.longitude}º ; Tracker {self.tracker} ; Tilt {self.tilt} ; Azimuth {self.azimuth:.2f} ; Losses {self.losses:.2f}\
+Photovoltaic; Name {self.name} ; Peak power {self.peak_power} MWp ; Nominal power {self.nominal_power} MW ; Lat {self.latitude}º ; Lon {self.longitude}º ; Tracker {self.tracker} ; Source {self.source} ; Equivalent hours {self.equivalent_hours}\
 """
 
     def __repr__(self):
         return f"""\
-Photovoltaic(name={self.name}, peak_power={self.peak_power}, latitude={self.latitude}, longitude={self.longitude}, tracker={self.tracker}, tilt={self.tilt}, azimuth={self.azimuth}, losses={self.losses})\
+Photovoltaic(name={self.name}, peak_power={self.peak_power}, nominal_power={self.nominal_power}, latitude={self.latitude}, longitude={self.longitude}, tracker={self.tracker}, source={self.source}, typical_year={self.typical_year}, equivalent_hours={self.equivalent_hours})\
 """
 
-    def get_production(
-        self,
-        percentile: int | None = 50,
-        start_date: str | None = "2001/01/01T00:00:00Z",
-        end_date: str | None = "2001/12/31T23:59:00Z",
-    ):
-        """
-        Obtain a full year of power production of the generation module.
+    # ------------------------------------------------------------------ production sources
 
-        :param percentile:
-            Cumulative probability that the plant will have production equalto or worse than that obtained.
-            The output is a full year corresponding to the given percentile.
-            In finance, the opposite criterion is often used, which seeks to obtain the cumulative
-            probability of obtaining higher (or better, depending on expectations) results. In this case,
-            it is usually accompanied by the letter “P” followed by the cumulative probability. Below is an
-            example showing both conventions. On the left is the one that should be used in this method.
-
-            * ``percentile`` = 10 ; is equivalent to ; P90
-            * ``percentile`` = 50 ; is equivalent to ; P50
-            * ``percentile`` = 90 ; is equivalent to ; P10
-
-        :type percentile: Literal[str, bool]
-
-
-        Returns
-        ----------
-
-        self
-        """
-
-        production_one_year = self._calculate_percentile_production(percentile=percentile)
-        self.production = self._rearrange_production_to_dates(
-            production_one_year=production_one_year, start_date=start_date, end_date=end_date
-        )
-
-        return self
-
-    def set_production(
-        self,
-        production_one_year,
-        start_date: str | None = "2001/01/01T00:00:00Z",
-        end_date: str | None = "2001/12/31T23:59:00Z",
-    ):
-        """
-        Set the production between start_date and end_date by providing a full year of the production.
-
-        :param production_one_year: Production of one full year
-        :type production_one_year:
-        :param start_date: Start date of the output.
-        :type start_date: str | None
-        :param end_date: End date of the output.
-        :type end_date: str | None
-        """
-
-        self.production = self._rearrange_production_to_dates(
-            production_one_year=production_one_year, start_date=start_date, end_date=end_date
-        )
-
-        return self
-
-    @df_cache()
-    def _calculate_percentile_production(self, percentile) -> pd.DataFrame:
-        """
-        Calculate a syntetic year given a percentile of likelihood.
-        """
-
-        meteo, meta = pvlib.iotools.get_pvgis_hourly(
-            latitude=self.latitude,
-            longitude=self.longitude,
-            start=2019,
-            end=2023,
-            raddatabase="PVGIS-SARAH3",
-            components=True,
-            surface_tilt=self.latitude,
-            surface_azimuth=self.azimuth,
-            usehorizon=True,
-            outputformat="json",
-        )
-
-        meteo["power"] = (
-            self.peak_power
-            * (meteo["poa_direct"] + meteo["poa_sky_diffuse"] + meteo["poa_ground_diffuse"])
-            / 1000
-            * self.losses
-        ).clip(lower=0)
-
-        meteo["month"] = meteo.index.month
-        meteo["day"] = meteo.index.day
-        meteo["hour"] = meteo.index.hour
-
-        pxx = (
-            meteo.groupby(["month", "day", "hour"])["power"]
-            .quantile(percentile / 100)
-            .reset_index()
-        )
-
-        index = pd.DatetimeIndex(
-            pd.to_datetime(
-                {
-                    "year": 2000,
-                    "month": pxx["month"].astype(int),
-                    "day": pxx["day"].astype(int),
-                    "hour": pxx["hour"].astype(int),
-                },
-                utc=True,
+    def get_production(self) -> "Photovoltaic":
+        """Production from PVGIS: a quarter-hourly typical year, ``peak x irradiance / 1000 x
+        factor`` limited to the nominal power, and 0 while the sun is lower than
+        ``MIN_SUN_ELEVATION``. The download is cached on disk. Returns ``self``."""
+        if self.latitude is None:
+            raise ValueError(
+                f"{self.name}: latitude and longitude are needed to look up the production in "
+                "PVGIS (or use Photovoltaic.from_profile)."
             )
-        )
+        irradiance = pvgis_irradiance(self.latitude, self.longitude, self.tracker)["irradiance"]
+        year = typical_year(irradiance)
+        year[sun_elevation(year.index, self.latitude, self.longitude) < MIN_SUN_ELEVATION] = 0.0
+        power = self.peak_power * year / 1000 * PERFORMANCE_FACTOR[self.tracker]
+        self.source = "pvgis"
+        self._set_production(power, warn_clipping=False)
+        return self
 
-        df = pd.DataFrame({"power": pxx["power"].to_numpy()}, index=index).sort_index()
+    @classmethod
+    def from_profile(
+        cls,
+        profile,
+        peak_power: float,
+        nominal_power: float | None = None,
+        name: str | None = None,
+    ) -> "Photovoltaic":
+        """Plant with the user's production profile (MW, >= 0), at most one year long (see
+        ``read_profile`` for the accepted formats; dates without time zone are local time). A
+        whole year is the typical year of every simulated year; a shorter profile must cover
+        the simulated period. Values above the nominal power are clipped with a warning. The
+        user's profile is not modified."""
+        pv = cls(peak_power=peak_power, nominal_power=nominal_power, name=name)
+        pv.source = "profile"
+        pv._set_production(read_profile(profile), warn_clipping=True)
+        return pv
 
-        return df
+    def _set_production(self, power: pd.Series, *, warn_clipping: bool) -> None:
+        excess = power - self.nominal_power
+        if warn_clipping and (excess > 1e-9).any():
+            energy = float(excess.clip(lower=0).sum()) * profile_step(power) / pd.Timedelta("1h")
+            warnings.warn(
+                f"{self.name}: production above the nominal power ({self.nominal_power} MW) "
+                f"clipped ({energy:.3f} MWh).",
+                stacklevel=3,
+            )
+        power = power.clip(lower=0, upper=self.nominal_power)
+        self.production = power.to_frame("power")
+        self.typical_year = is_full_year(power)
+        self.equivalent_hours = None
+        if self.typical_year:
+            feb29 = (power.index.month == 2) & (power.index.day == 29)
+            hours = profile_step(power) / pd.Timedelta("1h")
+            self.equivalent_hours = float(power[~feb29].sum()) * hours / self.peak_power
 
-    def _calculate_production(self, start: int, end: int) -> pd.DataFrame:
-        """
-        Power output (MW) of the given year.
+    # ------------------------------------------------------------------ use in the model
 
-        Returns
-        -------
-        pd.DataFrame
-        """
+    def production_on(self, index: pd.DatetimeIndex) -> pd.DataFrame:
+        """Production (``power`` column, MW) on the model ``index`` (time-zone aware). A typical
+        year is laid by calendar date and time in UTC; a shorter profile must cover ``index``.
+        Each value holds until the next one (an hourly value fills its four quarter-hours)."""
+        if self.production is None:
+            raise ValueError(
+                f"{self.name} has no production: call get_production() or build it with "
+                "Photovoltaic.from_profile()."
+            )
+        if index.tz is None:
+            raise ValueError("The model index must be time-zone aware.")
+        power = self.production["power"]
+        step = profile_step(power)
+        times = index.tz_convert("UTC")
+        if is_full_year(power):
+            values = _lay_typical_year(power, times.floor(step))
+        else:
+            first, end = power.index[0], power.index[-1] + step
+            if len(times) and (times.min() < first or times.max() >= end):
+                raise ValueError(
+                    f"{self.name}: the production profile covers {first} to {end} UTC but the "
+                    f"simulation runs from {times.min()} to {times.max()} UTC. A profile shorter "
+                    "than a year must cover the simulated period."
+                )
+            values = power.reindex(times, method="ffill").to_numpy()
+        return pd.DataFrame({"power": values}, index=index)
 
-        meteo, meta = pvlib.iotools.get_pvgis_hourly(
-            latitude=self.latitude,
-            longitude=self.longitude,
-            start=start,
-            end=end,
-            raddatabase="PVGIS-SARAH3",
-            components=True,
-            surface_tilt=self.latitude,
-            surface_azimuth=self.azimuth,
-            usehorizon=True,
-            outputformat="json",
-        )
 
-        meteo["power_mw"] = (
-            self.peak_power
-            * (meteo["poa_direct"] + meteo["poa_sky_diffuse"] + meteo["poa_ground_diffuse"])
-            / 1000
-            * self.losses
-        ).clip(lower=0)
+def _calendar_keys(times: pd.DatetimeIndex, month=None, day=None) -> np.ndarray:
+    month = times.month if month is None else month
+    day = times.day if day is None else day
+    return month * 1_000_000 + day * 10_000 + times.hour * 100 + times.minute
 
-        df = meteo[["power_mw"]]
 
-        return df
-
-    def _rearrange_production_to_dates(
-        self, production_one_year: pd.DataFrame, start_date: str, end_date: str
-    ) -> pd.DataFrame:
-        """
-        Rearrange the production dates into the provided ones. The output production will be the same every year.
-
-        :param production: pd.DataFrame with the power production. It must have only one column.
-        :type production: pd.DataFrame
-        :param start_date: Initial date of the required output power production.
-        :type start_date: str
-        :param end_date: Final date of the required output power production.
-        :type end_date: str
-        :return: DataFrame with the power production from ``start_date`` and until ``end_date``.
-        :rtype: pd.DataFrame
-        """
-
-        production_one_year["dates_key"] = production_one_year.index.strftime("%m/%dT%H:%M:%SZ")
-        mapping = production_one_year.set_index("dates_key")
-
-        req_dates_index = pd.date_range(start=start_date, end=end_date, freq="1h")
-        production_req_dates = pd.DataFrame(index=req_dates_index)
-        production_req_dates["dates_key"] = production_req_dates.index.strftime("%m/%dT%H:%M:%SZ")
-
-        production_req_dates = production_req_dates.join(mapping, on="dates_key")
-        production_req_dates = production_req_dates.drop(columns="dates_key")
-
-        return production_req_dates
-
-    def power_at(self, t):
-        return float(self.production.loc[t, "power"])
+def _lay_typical_year(power: pd.Series, times: pd.DatetimeIndex) -> np.ndarray:
+    """Values of the typical year ``power`` at ``times`` (UTC, on its step) by calendar date
+    and time; 29 February takes 28 February when the typical year has none."""
+    table = pd.Series(power.to_numpy(), index=_calendar_keys(power.index))
+    day = np.asarray(times.day)
+    if not ((power.index.month == 2) & (power.index.day == 29)).any():
+        day = np.where((times.month == 2) & (day == 29), 28, day)
+    return table.reindex(_calendar_keys(times, day=day)).to_numpy()
 
 
 # Default minimum power with rsoc, as a share of the battery power.
@@ -349,9 +485,6 @@ class Battery(Module):
         self.rsoc = rsoc
         self.resting_period = resting_period
         self.name = name or f"B{str(self.capacity)}C{str(self.c_rate)}RTE{str(self.rte)}"
-
-    def __post_init__(self):
-        self.name = self.name or f"B{str(self.capacity)}C{str(self.c_rate)}RTE{str(self.rte)}"
 
     def equivalent_cycles(self, p_charge, p_discharge, dt):
         """Equivalent full cycles of a period: the energy through the cells over twice the

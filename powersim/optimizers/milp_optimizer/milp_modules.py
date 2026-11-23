@@ -9,9 +9,8 @@ from ...assets.modules import Battery, Photovoltaic, System
 
 class Milp_Photovoltaic(Photovoltaic):
     """PV with curtailment: in every period the model may leave part (or all) of the available
-    production unused, ``0 <= P_curtail_{name}[t] <= max(production[t], 0)``. Only the used
-    generation ``P_gen_{name}[t] = production[t] - P_curtail_{name}[t]`` enters the balance.
-    Negative production (night consumption of the plant) cannot be curtailed."""
+    production unused, ``0 <= P_curtail_{name}[t] <= production[t]``. Only the used generation
+    ``P_gen_{name}[t] = production[t] - P_curtail_{name}[t]`` enters the balance."""
 
     def components(self, model: pyo.ConcreteModel):
         name = self.name
@@ -21,7 +20,7 @@ class Milp_Photovoltaic(Photovoltaic):
         curtail = getattr(model, f"P_curtail_{name}")
         model.add_component(
             f"curtail_limit_{name}",
-            pyo.Constraint(model.T, rule=lambda m, t: curtail[t] <= max(production[t], 0.0)),
+            pyo.Constraint(model.T, rule=lambda m, t: curtail[t] <= production[t]),
         )
         model.add_component(
             f"P_gen_{name}",
@@ -55,8 +54,8 @@ class Milp_Photovoltaic(Photovoltaic):
         curtail = getattr(model, f"P_curtail_{self.name}")
 
         def source(tau):
-            if direction == "down":  # power produced (night consumption cannot be reduced)
-                return max(production[tau], 0.0) - curtail[tau]
+            if direction == "down":  # power produced
+                return production[tau] - curtail[tau]
             return curtail[tau]
 
         model.add_component(
