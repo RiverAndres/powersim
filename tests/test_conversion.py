@@ -78,3 +78,14 @@ def test_originals_are_not_modified_by_solve(two_price_day_ahead, with_battery, 
     assert_same_state(system_before, snapshot(system), "system")
     for i, (before, market) in enumerate(zip(markets_before, markets, strict=True)):
         assert_same_state(before, snapshot(market), f"markets[{i}]")
+
+
+def test_optimizer_needs_markets_with_data():
+    from powersim import DayAhead
+    from powersim.markets.markets import MarketDataError
+
+    system = System(capacity_buy=5, capacity_sell=5, efficiency=1)
+    with pytest.raises(ValueError, match="at least one market"):
+        PerfectOptimizer(system, [])
+    with pytest.raises(MarketDataError, match="No data for DayAhead"):
+        PerfectOptimizer(system, [DayAhead()]).solve(tee=False)

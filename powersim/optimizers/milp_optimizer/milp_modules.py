@@ -1,4 +1,3 @@
-from calendar import isleap, monthrange
 from collections import defaultdict
 
 import pandas as pd
@@ -199,6 +198,8 @@ class Milp_Battery(Battery):
 
             model.add_component(f"cycles_{name}", pyo.Constraint(model.T, rule=cycles_rule))
 
+        # Average limits are prorated (user, 2026-11-25): the budget of a month / year is the
+        # limit x the days the simulation covers in it, not the whole calendar month / year.
         # Periods of each day / month / year, grouped once (summing over model.T for every group
         # made the build grow with periods x groups).
         periods_of_day = _periods_by(model, model.day_of_t)
@@ -215,10 +216,9 @@ class Milp_Battery(Battery):
         if self.max_cycles_day_yearly_avg:
 
             def max_cycles_year(m, y):
-                days_of_the_year = 366 if isleap(year=y) else 365
-                return (
-                    sum(m.cycles[name, t] for t in periods_of_year[y])
-                    <= self.max_cycles_day_yearly_avg * days_of_the_year
+                periods = periods_of_year[y]
+                return sum(m.cycles[name, t] for t in periods) <= (
+                    self.max_cycles_day_yearly_avg * _simulated_days(m, periods)
                 )
 
             model.add_component(
@@ -228,9 +228,9 @@ class Milp_Battery(Battery):
         if self.max_cycles_day_monthly_avg:
 
             def max_cycles_month(m, month):
-                return (
-                    sum(m.cycles[name, t] for t in periods_of_month[month])
-                    <= self.max_cycles_day_monthly_avg * monthrange(month // 100, month % 100)[1]
+                periods = periods_of_month[month]
+                return sum(m.cycles[name, t] for t in periods) <= (
+                    self.max_cycles_day_monthly_avg * _simulated_days(m, periods)
                 )
 
             model.add_component(
@@ -404,6 +404,12 @@ def split_curtailment(
     above_connection = (available - exportable).clip(lower=0)
     forced = pd.concat([curtailed, above_connection], axis=1).min(axis=1)
     return forced, curtailed - forced
+
+
+def _simulated_days(model: pyo.ConcreteModel, periods) -> float:
+    """Days covered by ``periods`` (sum of their lengths / 24 h): the prorated budget of the
+    average cycle limits."""
+    return sum(pyo.value(model.dt[t]) for t in periods) / 24
 
 
 def _periods_by(model: pyo.ConcreteModel, group_of_t) -> dict:

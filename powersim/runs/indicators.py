@@ -23,7 +23,6 @@ Conventions:
 Entry point: :func:`all_indicators`.
 """
 
-import calendar
 import math
 from dataclasses import dataclass, field
 
@@ -686,8 +685,8 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
     cells over twice the capacity): ``mean_cycles_day``, ``max_cycles_day`` and
     ``days_at_cycle_limit_share`` (days at ≥ 98 % of that limit), ``yearly_avg_limit``
     (strictest ``max_cycles_day_yearly_avg``) and ``yearly_budget_used``: as in the model, the
-    budget of a calendar year is limit × days of that year (whatever the run covers); largest
-    share of the budget used over the calendar years of the run (fraction).
+    budget of a calendar year is limit × the days the run covers in that year (prorated);
+    largest share of the budget used over the calendar years of the run (fraction).
 
     PV: ``pv_peak`` (MWp), ``pv_max_mw`` (largest generation, MW), ``dc_ac_ratio`` = PV peak /
     capacity_sell, ``pv_excess_mw`` = max(0, largest generation − capacity_sell) (MW the
@@ -792,8 +791,9 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
         kpis["yearly_avg_limit"] = min(yearly) if yearly else None
         if yearly and not period_cycles.empty:
             per_year = period_cycles.groupby(period_cycles.index.year).sum()
-            budget = [min(yearly) * (366 if calendar.isleap(y) else 365) for y in per_year.index]
-            kpis["yearly_budget_used"] = _float((per_year / budget).max())
+            hours = period_hours(period_cycles.index)
+            days = hours.groupby(period_cycles.index.year).sum() / 24
+            kpis["yearly_budget_used"] = _float((per_year / (min(yearly) * days)).max())
         if price is not None:
             curve = marginal_duration(price, ratings["rte"] or 1.0)
             if not curve.empty:

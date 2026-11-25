@@ -933,6 +933,12 @@ def test_plant_groups(pv_run):
     assert "spec-card" in card.className
 
 
+def test_market_group_shows_the_intraday_caps():
+    inputs = {"markets": [{"type": "IntraDay01", "params": {"max_sell": 3, "max_buy": None}}]}
+    rows = rows_of(viz.market_group(inputs))
+    assert rows == {"IntraDay01": "energy", "max sell (MW)": "3"}
+
+
 def test_pv_group_of_schema_5_inputs():
     """PV inputs since run schema 5: nominal power, tracker, source and equivalent hours."""
     generator = {
@@ -940,7 +946,7 @@ def test_pv_group_of_schema_5_inputs():
         "nominal_power": 5,
         "latitude": 37.4,
         "longitude": -5.9,
-        "tracker": "single_axis",
+        "tracker": "single_N_S",
         "name": "PV6N5",
         "source": "pvgis",
         "typical_year": True,
@@ -951,7 +957,7 @@ def test_pv_group_of_schema_5_inputs():
         "Peak power": "6 MW",
         "Nominal power": "5 MW · DC/AC 1.20",
         "Location": "37.4° N · 5.9° W",
-        "Tracker": "single axis",
+        "Tracker": "single axis N-S",
         "Production": "PVGIS typical year (P50)",
         "Equivalent hours": "2,105 h",
     }

@@ -174,8 +174,11 @@ def align_markets(markets: list[Market]) -> pd.DatetimeIndex:
         for market in markets
         for name, frame in market.datasets.items()
     }
-    if not frames:
-        raise MarketDataError("No market data: call get_info() or fill the datasets first.")
+    empty_markets = [market.parent_name for market in markets if not market.datasets]
+    if empty_markets:
+        raise MarketDataError(
+            f"No data for {', '.join(empty_markets)}: call get_info() or fill the datasets first."
+        )
     for (market, name), frame in frames.items():
         if frame.empty:
             raise MarketDataError(f"{market}.{name} is empty.")

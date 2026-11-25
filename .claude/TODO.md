@@ -72,13 +72,16 @@ without assets now earns 0 (2025 batch). Band crossing zero (e.g. 10 MW down whi
 kept on purpose: band is assigned per provider (P.O. 7.2); the enabled reserve is `max_up` /
 `max_down` of the market.
 
-### aFRR band guarantee: more realistic reserve results (partly done, phase 2)
+### aFRR band guarantee: more realistic reserve results (closed 2026-11-25)
 
 **Done 2026-11-14: energy / sustained power.** `AFRR(hours_up, hours_down)` (default
 1.5 h): batteries keep the band energy on top of their program (SOC trajectory in the
 window), generators back per period what they produce / curtail (see `CLAUDE.md`).
-Still open below: the battery **mode** part (A: no band in rest mode or inside the
-resting window) and the same guarantee for **mFRR** (user: later).
+**Closed (user, 2026-11-25): nothing else will be implemented.** Neither the battery **mode**
+part (A below: no band in rest mode or inside the resting window) nor the same guarantee for
+**mFRR** (its offer is only limited in power: the full offer is not backed by energy, only the
+activated share goes through the SOC; offers would be somewhat lower with it, accepted as is for
+an LP / MILP benchmark). The proposal below is kept only as context.
 
 **Problem (user, 2026-11-13).** With perfect foresight of the activations the model offers band
 in periods it knows will not be activated, even when the battery could not deliver it: in rest
@@ -150,7 +153,7 @@ coordinates and a few parameters.
 `Photovoltaic(peak_power, latitude, longitude, nominal_power, tracker, name)`,
 `get_production()` (PVGIS-SARAH3 instants interpolated to quarter-hours (2026-11-23), all years
 averaged per quarter-hour, 0 below 5 degrees of sun elevation, `PERFORMANCE_FACTOR` per
-tracker, clipped at nominal), `from_profile()` (at most one year, naive = Madrid time, whole
+tracker, clipped at nominal), `from_profile()` (at most one year, naive = CET (UTC+1, no DST), whole
 year = typical year of any simulated year, laid in UTC, 29 Feb from 28 Feb; shorter = must
 cover the simulation), `production_on()` used by the presetup, `equivalent_hours`. Removed:
 tilt / azimuth / losses / percentile / dates, `set_production`, dead code, negative production,
@@ -164,6 +167,10 @@ Ideas left out on purpose (simple model, user 2026-11-19): PVGIS own PV calculat
 (temperature), P90 / other percentiles, energy-preserving 15 min shape, degradation.
 
 ## Domain: consumption and plant auxiliary services classes (user, 2026-11-19)
+
+**Not in phase 2 (user, 2026-11-25):** to be done in phase 4, together with the new optimizers
+and the market price forecasting, when the operation is made more realistic and these loads
+become necessary.
 
 Two new domain modules (with their `Milp_*` child classes, `module_map`, exports, tests and
 README), so that no generator carries consumption as negative production:

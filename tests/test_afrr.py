@@ -276,9 +276,9 @@ def test_hourly_partial_activation_is_not_multiplied_by_four():
 
 
 def test_unknown_activation_type_raises():
-    afrr = make_afrr(time_index(4), act="always")
-    with pytest.raises(ValueError, match="Unknown activation type"):
-        afrr._energy_activation_requirements()
+    """Checked when the market is created, not later when the optimizer solves."""
+    with pytest.raises(ValueError, match="act must be one of"):
+        make_afrr(time_index(4), act="always")
 
 
 # ------------------------------------------------- reproducible activations (seed)

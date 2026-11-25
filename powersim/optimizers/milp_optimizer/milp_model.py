@@ -59,7 +59,38 @@ def _set_highs_threads(threads: int | None) -> None:
 
 class PerfectOptimizer(Optimizer):
     """
-    MILP approach to maximize the benefit of the system.
+    Benchmark optimizer: maximizes the revenues of the plant over the whole period with perfect
+    foresight of prices and reserve activations.
+
+    It builds one linear (LP) or mixed-integer (MILP) model solved with HiGHS. Its result is an
+    upper bound on the value the plant can capture, not a realistic operation. The model is
+    quarter-hourly and spans all the markets' data, from the earliest start to the latest end
+    (quarter-hours a market does not publish count as 0, with a warning). The markets are cleared
+    in a fixed order (day-ahead, intraday 1 to 3, aFRR, mFRR), whatever the order of the list.
+    The model is a MILP only with batteries that have ``rsoc`` or ``resting_period``; otherwise it
+    is an LP. ``solver_name`` and ``precision`` are keyword-only.
+
+    Usage::
+
+        optimizer = PerfectOptimizer(system, markets).solve()
+        optimizer.results          # SimulationResult: plots, Excel export, to_run()
+
+    :param system: The plant (``System`` with its batteries and PV plants). It is copied, not
+        modified.
+    :param markets: Markets with their data loaded (``DayAhead``, ``IntraDay01`` to
+        ``IntraDay03``, ``AFRR``, ``MFRR``; at least one, each type at most once). They are
+        copied, not modified.
+    :param solver_name: Pyomo solver name (default ``"highs"``, the only one tested: the default
+        options are HiGHS options).
+    :param precision: Relative MIP gap accepted, in % (default 1). Ignored for an LP.
+    :raises ValueError: If ``markets`` is empty.
+    :raises TypeError: If a market type is not supported.
+    :ivar model: The Pyomo model (after ``solve()``).
+    :ivar results: ``SimulationResult`` with the operation, the revenues and the solver data
+        (after ``solve()``).
+    :ivar power_limits: ``PowerLimits`` of the plant at the meter (``sell`` series and ``buy``
+        value, MW), computed by ``solve()`` before building the model (``None`` until then).
+    :ivar market_sequence: The markets in their clearing order (after ``solve()``).
     """
 
     system_class = Milp_System
@@ -78,7 +109,7 @@ class PerfectOptimizer(Optimizer):
         markets: list[Market],
         *,
         solver_name: str = "highs",
-        precision: int = 1,
+        precision: float = 1,
     ):
         super().__init__(system, markets)
 
@@ -508,14 +539,27 @@ class PerfectOptimizer(Optimizer):
         return self.model
 
     def solve(self, solver_options: dict | None = None, tee: bool = True):
-        """Build and solve the model.
+        """
+        Align the input data, build the model and solve it.
 
-        :param solver_options: HiGHS options that override the defaults
-            (``mip_rel_gap`` from ``precision`` and ``DEFAULT_SOLVER_OPTIONS``), e.g.
-            ``{"threads": 4, "time_limit": 1800}``. They are stored in the run
-            (``optimizer_params.solver_options``). With ``time_limit``, the best solution found
-            is used if the limit is reached (warning with its gap); with no solution it raises.
-        :param tee: print the solver log (turn it off when running several simulations at once).
+        The HiGHS defaults are ``parallel="off"``, ``threads=12``, ``mip_heuristic_effort=0.5`` and
+        ``mip_rel_gap`` from ``precision``.
+
+        :param solver_options: HiGHS options that override the defaults (default ``None``), e.g.
+            ``{"threads": 4, "time_limit": 1800}``. The options used (these merged over the
+            defaults) are stored in the run (``optimizer_params.solver_options``). With
+            ``time_limit``, if the limit is reached the best solution found is used, with a warning
+            that gives its gap.
+        :param tee: Print the solver log (default ``True``; turn it off when running several
+            simulations at once).
+        :returns: The optimizer itself, with ``model`` and ``results`` filled.
+        :raises MarketDataError: If a market has no data, a dataset is empty or its periods are not
+            whole multiples of 15 min.
+        :raises ValueError: If a PV plant has no production or its profile does not cover the
+            simulated period, or a dataset name has an unknown prefix (see
+            ``powersim.optimizers.presetup.DATASET_KINDS``).
+        :raises RuntimeError: If the solver neither reaches the optimum nor stops at the time limit
+            with a solution (e.g. an infeasible model).
         """
         self._solver_options = dict(solver_options or {})
         self._tee = tee

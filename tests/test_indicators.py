@@ -241,7 +241,7 @@ def sizing_data() -> pd.DataFrame:
 
 SIZING_INPUTS = {
     "system": {"capacity_sell": 1.0, "capacity_buy": 1.0, "efficiency": 1.0},
-    "batteries": [{**BATTERY, "name": "b", "max_cycles_day_yearly_avg": 1 / 365}],
+    "batteries": [{**BATTERY, "name": "b", "max_cycles_day_yearly_avg": 0.5}],
     "markets": [{"type": "AFRR", "params": {"max_up": 0.5, "max_down": 0.5}}],
 }
 
@@ -275,7 +275,8 @@ def test_sizing_battery_grid_and_band():
     assert k["average_power_value"] == pytest.approx(220 * 365)
     assert k["average_energy_value"] == pytest.approx(110 * 365)
     # Cycles as the model counts them (cycles_b): 0.9 on day 1, 0 on day 2 → mean 0.45/day, below
-    # the 1.5/day limit; 0.9 of a 1-cycle yearly budget.
+    # the 1.5/day limit. Yearly budget prorated to the 2 simulated days: 0.5/day x 2 = 1 cycle,
+    # 0.9 of it used.
     assert k["mean_cycles_day"] == pytest.approx(0.45) and k["days_at_cycle_limit_share"] == 0.0
     assert k["yearly_budget_used"] == pytest.approx(0.9)
     # Band always at its cap.

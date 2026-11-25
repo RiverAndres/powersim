@@ -28,8 +28,8 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
    Pending:
    - **Keep restricting aFRR for more realistic results** (user, 2026-11-13). Done
      2026-11-14: guarantee hours (`hours_up` / `hours_down`, default 1.5 h; batteries on their
-     SOC trajectory, generators per period). Open: no band in rest mode or inside the resting
-     window, and the same guarantee for mFRR (`TODO.md`, "aFRR band guarantee").
+     SOC trajectory, generators per period). Closed 2026-11-25: no band-in-rest-mode rule and
+     no mFRR guarantee (user: not needed for an LP / MILP benchmark).
    - Presetup: report of what it adjusted (store it in the run? Developer tab), grid-access and
      partial-year warnings (partial year: postponed by the user).
    - Compare the `max_cycles_day` definition of the model and the dashboard.

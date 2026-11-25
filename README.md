@@ -207,8 +207,8 @@ Modules are added with `system.add_module(module)`. Batteries are stored in `sys
 | `soc_max` | Maximum state of charge, as a fraction (default `1`) |
 | `soc_initial` | Initial state of charge (default `0`) |
 | `max_cycles_day` | Maximum number of cycles per day |
-| `max_cycles_day_monthly_avg` | Maximum cycles per day, monthly average |
-| `max_cycles_day_yearly_avg` | Maximum cycles per day, yearly average |
+| `max_cycles_day_monthly_avg` | Maximum cycles per day, monthly average. Prorated: the budget of a month is the limit × the days simulated in it |
+| `max_cycles_day_yearly_avg` | Maximum cycles per day, yearly average. Prorated: the budget of a year is the limit × the days simulated in it |
 | `rsoc` | Allowed range for the average SOC during rest periods, computed monthly or yearly |
 | `resting_period` | Minimum rest period (hours) between charging and discharging periods |
 | `min_power_output` | Minimum power (MW) while charging or discharging. Only applied, and then mandatory, with `rsoc`; default 5 % of the battery power |
@@ -228,7 +228,7 @@ from powersim import Photovoltaic
 
 # Looked up in PVGIS (cached on disk): a synthetic P50-type year at the location
 pv = Photovoltaic(
-    peak_power=6, nominal_power=5, latitude=37.4, longitude=-5.99, tracker="single_axis"
+    peak_power=6, nominal_power=5, latitude=37.4, longitude=-5.99, tracker="single_N_S"
 ).get_production()
 pv.equivalent_hours  # annual energy / peak power (MWh/MWp)
 
@@ -241,7 +241,7 @@ pv = Photovoltaic.from_profile(production, peak_power=6, nominal_power=5, name="
 | `peak_power` | Peak power of the modules (MWp, DC) |
 | `nominal_power` | Nominal power of the inverters (MW, AC); the production never exceeds it. Default: `peak_power` |
 | `latitude`, `longitude` | Location in degrees, needed by `get_production()` |
-| `tracker` | `None` (fixed, facing south at the PVGIS optimum tilt, default), `"single_axis"` (horizontal north-south axis) or `"dual_axis"` |
+| `tracker` | `None` (fixed, facing south at the PVGIS optimum tilt, default), `"single_N_S"` (single horizontal north-south axis) or `"dual"` (two axes) |
 | `name` | Plant name (generated from its parameters if omitted) |
 
 - `get_production()`: irradiance on the panel plane of every PVGIS-SARAH3 year (PVGIS gives one
@@ -251,10 +251,11 @@ pv = Photovoltaic.from_profile(production, peak_power=6, nominal_power=5, name="
   and 0 while the sun is less than 5° above the horizon.
 - `Photovoltaic.from_profile(profile, peak_power, nominal_power=None, name=None)`: a Series (or a
   one-column / `power` column DataFrame) of at most **one year**, hourly, half-hourly or
-  quarter-hourly. Dates without time zone are Madrid time, like `esios_request` (the hours of
-  the daylight saving changes are filled from their neighbours). Values without dates must be a
-  whole year (8760 / 8784 hourly or 35040 / 35136 quarter-hourly values) starting on 1 January
-  00:00. Negative or missing values raise; values above `nominal_power` are clipped with a
+  quarter-hourly. Dates without time zone are **CET** (UTC+1 all year, no daylight saving: the
+  default of PVsyst exports). Repeated timestamps give a warning and keep their first value;
+  without time zone, up to one missing hour (an export in local time with daylight saving) is
+  interpolated with a warning. Values without dates must be a whole year (8760 / 8784 hourly or
+  35040 / 35136 quarter-hourly values) starting on 1 January 00:00 CET. Negative or missing values raise; values above `nominal_power` are clipped with a
   warning. Your data is not modified.
 - A **whole year** is the typical year of every simulated year, whatever its own year: it is
   laid by calendar date and time (in UTC, so the daylight saving changes do not shift it), and
@@ -282,6 +283,14 @@ with EsiosClient(use_cache=True) as client:
 ```
 
 Each dataset is a DataFrame indexed by time (UTC) with a `value` column and one row per instant. Prices are the ones of the Spanish zone. If ESIOS returns no data for a dataset, or several values per instant, `get_info` raises `MarketDataError` instead of continuing with unusable data. Before 2024-11-19 23:00 UTC the aFRR band had a single price, which `AFRR` uses for both directions.
+
+#### Intraday markets
+
+`IntraDay01(max_sell=None, max_buy=None)` (and `IntraDay02`, `IntraDay03`):
+
+| Parameter | Description |
+|---|---|
+| `max_sell` / `max_buy` | Optional cap on the power sold / bought in that market in every period (MW). Only applied when given; otherwise the market liquidity and the plant limits apply |
 
 #### Reserve markets (aFRR, mFRR)
 

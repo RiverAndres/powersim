@@ -64,7 +64,7 @@ Approximate, as context:
   generator (peak power, nominal power + DC/AC, location, tracker (PVGIS only), production source,
   equivalent hours of a typical year; runs before schema 5 show orientation and `losses` instead),
   one Battery group per battery (power with min, capacity, duration, RTE, usable / initial SOC,
-  cycle limits), Markets (one row per market, params such as the aFRR max band), Period
+  cycle limits), Markets (one row per market, params such as the aFRR max band or the intraday max sell / buy), Period
   (dates, days). Resolution removed (the status row shows it). Observed maximum when a rating
   is missing ("Max output (observed)").
 - **Headline numbers**: hero strip (total revenue, per year with k€/MW·year and "extrapolated"

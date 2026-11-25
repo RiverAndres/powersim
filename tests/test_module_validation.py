@@ -138,3 +138,27 @@ def test_cycle_limits_in_order_do_not_warn():
 def test_min_power_output_without_rsoc_warns():
     with pytest.warns(UserWarning, match="min_power_output is only applied with rsoc"):
         battery(min_power_output=0.5)
+
+
+def test_add_module_rejects_other_objects():
+    """Before it silently ignored them: a typo or a wrong object left the plant without it."""
+    with pytest.raises(TypeError, match="Battery or a Photovoltaic"):
+        System(capacity_buy=1, capacity_sell=1, efficiency=1).add_module("battery")
+
+
+@pytest.mark.parametrize(
+    "rsoc", [(0.2, None, "monthly"), (0.2, 0.6, "weekly"), (0.2, 0.6, None), (0.2, 0.6)]
+)
+def test_malformed_rsoc_is_rejected(rsoc):
+    """Before, a missing bound failed later inside the model and any other period was monthly."""
+    with pytest.raises(ValueError, match="rsoc must be"):
+        battery(rsoc=rsoc)
+
+
+def test_add_module_rejects_a_repeated_name():
+    """Two identical batteries get the same default name: the model would fail later."""
+    system = System(capacity_buy=1, capacity_sell=1, efficiency=1).add_module(battery())
+    with pytest.raises(ValueError, match="already has a module named"):
+        system.add_module(battery())
+    system.add_module(battery(name="second"))
+    assert len(system.batteries) == 2

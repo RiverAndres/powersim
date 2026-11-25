@@ -1,5 +1,6 @@
 """Photovoltaic: production from PVGIS (faked, no network) and from user profiles."""
 
+import typing
 import warnings
 
 import numpy as np
@@ -97,8 +98,8 @@ def test_quarter_hours_interpolate_the_instantaneous_values():
     ("tracker", "expected"),
     [
         (None, {"trackingtype": 0, "optimal_surface_tilt": True, "surface_azimuth": 180}),
-        ("single_axis", {"trackingtype": 1, "surface_tilt": 0}),
-        ("dual_axis", {"trackingtype": 2}),
+        ("single_N_S", {"trackingtype": 1, "surface_tilt": 0}),
+        ("dual", {"trackingtype": 2}),
     ],
 )
 def test_pvgis_request_follows_the_tracker(pvgis, tracker, expected):
@@ -115,13 +116,13 @@ def test_pvgis_download_is_cached_by_location_and_tracker(pvgis):
     Photovoltaic(peak_power=5, latitude=40, longitude=-3, name="other").get_production()
     assert len(pvgis) == 1  # peak power and name do not matter
 
-    Photovoltaic(peak_power=1, latitude=40, longitude=-3, tracker="dual_axis").get_production()
+    Photovoltaic(peak_power=1, latitude=40, longitude=-3, tracker="dual").get_production()
     assert len(pvgis) == 2
 
 
 def test_performance_factor_depends_on_the_tracker(pvgis, monkeypatch):
-    monkeypatch.setitem(modules.PERFORMANCE_FACTOR, "dual_axis", 0.5)
-    pv = Photovoltaic(peak_power=2, latitude=40, longitude=-3, tracker="dual_axis")
+    monkeypatch.setitem(modules.PERFORMANCE_FACTOR, "dual", 0.5)
+    pv = Photovoltaic(peak_power=2, latitude=40, longitude=-3, tracker="dual")
     pv.get_production()
 
     quarters = utc_hours("2025-06-01", 96, "15min")
@@ -163,6 +164,11 @@ def test_no_production_with_the_sun_below_the_minimum_elevation(pvgis):
     assert power[~low] == pytest.approx(unmasked[~low], rel=1e-6)
 
 
+def test_tracker_type_lists_every_tracker():
+    """The ``Tracker`` Literal (editor autocompletion) offers exactly the trackers of TRACKERS."""
+    assert set(typing.get_args(modules.Tracker)) | {None} == set(modules.TRACKERS)
+
+
 def test_one_performance_factor_for_every_tracker():
     """One factor: the differences between trackers come from PVGIS."""
     assert len(set(modules.PERFORMANCE_FACTOR.values())) == 1
@@ -192,7 +198,7 @@ def test_undated_year_starts_on_1_january_local_time():
     pv = Photovoltaic.from_profile(values, peak_power=10_000)
 
     assert pv.typical_year and pv.source == "profile"
-    # 2025-01-01 00:00 UTC is 01:00 in Madrid: the second value of the year.
+    # 2025-01-01 00:00 UTC is 01:00 CET: the second value of the year.
     laid = pv.production_on(utc_hours("2025-01-01", 3))["power"]
     assert laid.tolist() == [1.0, 2.0, 3.0]
 
@@ -231,18 +237,48 @@ def test_leap_year_profile_in_a_common_year_skips_29_february():
     assert leap.eq(60.0).all()
 
 
-def test_naive_dates_are_local_time_with_daylight_saving_hours_filled():
-    """A spreadsheet year: 24 values every day (one hour that does not exist in March, one
-    of the two repeated hours of October) is accepted; values hold in local time."""
+def test_naive_dates_are_cet_all_year():
+    """Without time zone the profile is CET (UTC+1, no daylight saving, as PVsyst exports):
+    12:00 is 11:00 UTC in winter and in summer."""
     index = hourly_year(2024, tz=None)
     power = pd.Series(np.where(index.hour == 12, 5.0, 0.0), index=index)
-    pv = Photovoltaic.from_profile(power, peak_power=10)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a clean CET year gives no warning
+        pv = Photovoltaic.from_profile(power, peak_power=10)
 
     assert pv.typical_year
     winter = pv.production_on(utc_hours("2025-01-15", 24))["power"]
     summer = pv.production_on(utc_hours("2025-07-15", 24))["power"]
-    assert winter.idxmax().hour == 11  # 12:00 CET
-    assert summer.idxmax().hour == 10  # 12:00 CEST
+    assert winter.idxmax().hour == 11
+    assert summer.idxmax().hour == 11
+
+
+def test_repeated_timestamps_warn_and_keep_the_first_value():
+    index = utc_hours("2025-03-01", 4).insert(2, pd.Timestamp("2025-03-01 01:00", tz="UTC"))
+    power = pd.Series([1.0, 2.0, 9.0, 3.0, 4.0], index=index)
+
+    with pytest.warns(UserWarning, match=r"1 repeated timestamp"):
+        pv = Photovoltaic.from_profile(power, peak_power=10)
+    assert pv.production["power"].tolist() == [1.0, 2.0, 3.0, 4.0]
+
+
+def test_a_local_time_export_with_daylight_saving_warns_and_is_read():
+    """A year exported in Madrid local time: the March hour is missing and the October one
+    repeated. Read as CET, it warns twice (repeated, missing) and becomes a whole year."""
+    clock = hourly_year(2024, tz="Europe/Madrid").tz_localize(None)
+    power = pd.Series(1.0, index=clock)
+
+    with pytest.warns(UserWarning) as record:
+        pv = Photovoltaic.from_profile(power, peak_power=10)
+    messages = " ".join(str(w.message) for w in record)
+    assert "repeated timestamp" in messages and "misses 1 timestamp" in messages
+    assert pv.typical_year
+
+
+def test_more_than_one_missing_hour_without_time_zone_is_rejected():
+    index = hourly_year(2024, tz=None).delete([100, 101])
+    with pytest.raises(ValueError, match="2 missing timestamps"):
+        Photovoltaic.from_profile(pd.Series(1.0, index=index), peak_power=10)
 
 
 def test_profile_shorter_than_a_year_must_cover_the_simulation():
@@ -313,7 +349,7 @@ def test_default_names():
     assert Photovoltaic(peak_power=6).name == "PV6N6"
     located = Photovoltaic(peak_power=6, nominal_power=5, latitude=40, longitude=-3)
     assert located.name == "PV6N5TfixedLAT40LON-3"
-    tracked = Photovoltaic(peak_power=6, latitude=40, longitude=-3, tracker="single_axis")
-    assert tracked.name == "PV6N6Tsingle_axisLAT40LON-3"
+    tracked = Photovoltaic(peak_power=6, latitude=40, longitude=-3, tracker="single_N_S")
+    assert tracked.name == "PV6N6Tsingle_N_SLAT40LON-3"
     profile = pd.Series(1.0, index=utc_hours("2025-01-01", 2))
     assert Photovoltaic.from_profile(profile, peak_power=2, name="plant").name == "plant"

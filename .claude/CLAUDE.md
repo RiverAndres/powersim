@@ -127,7 +127,8 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   efficiency). Each generator creates its own band (`Milp_Photovoltaic.reserve_band`, only with
   aFRR): in every period of the window it can move down by what it produces and up by what it
   curtails, measured before the activation (the activated power of that direction is given
-  back). mFRR is not guaranteed yet (user: later).
+  back). mFRR has no guarantee on purpose (user, 2026-11-25): its offer is only limited in
+  power; only the activated share goes through the SOC.
 - Simultaneous charge and discharge of a battery is **intentionally allowed** in the base model
   (avoids extra binaries). Do not add exclusivity constraints unless the user asks. Note: a
   battery with `rsoc` or `resting_period` gets mode binaries with exclusivity
@@ -137,7 +138,9 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   what leaves before the discharging losses; `P_charge` / `P_discharge` are outside the
   battery), every period including the first. Cycle limits add **no** mode binaries (a battery
   with only cycle limits is an LP); simultaneous charge and discharge counts both ways, so it
-  spends cycles and cannot dodge the limits. Replaced the `|ΔSOC| / 2` count, which needed the
+  spends cycles and cannot dodge the limits. Monthly / yearly average limits are prorated (user,
+  2026-11-25): budget = limit x days simulated in that month / year (`_simulated_days`; the
+  `yearly_budget_used` indicator too). Replaced the `|ΔSOC| / 2` count, which needed the
   exclusivity (3 months of 2025, DA + aFRR with guarantee: 194 s -> 21 s, exact optimum).
   The formula lives once in `Battery.equivalent_cycles` (used by the model and the results);
   runs store `cycles_<battery>` per period at full precision (`SCHEMA_VERSION` 4) and every
@@ -217,12 +220,16 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   `PERFORMANCE_FACTOR[tracker]`, clipped at `nominal_power`; fixed plants at the PVGIS optimum
   tilt facing south) and `Photovoltaic.from_profile()`. Production is always >= 0 (plant
   consumption goes to the future consumption classes, see TODO). User profiles: at most one
-  year; naive dates are Madrid time (as `esios_request`); a whole year is the typical year of
+  year; naive dates are CET (UTC+1 all year, `PROFILE_TZ`, user 2026-11-25: PVsyst default;
+  repeated timestamps warn and keep the first, up to one missing hour is interpolated with a
+  warning); a whole year is the typical year of
   every simulated year whatever its own year, laid by calendar date and time **in UTC**
   (29 February = 28 February when the profile has none); a shorter profile must cover the
   simulation. `presetup.align_generators` calls `production_on(index)`. `equivalent_hours` =
   energy of a 365-day typical year (AC, after the nominal clipping) / peak power.
-- Intraday liquidity: `(P_sell + P_buy) x dt <= e_pmi` (traded energy in MWh).
+- Intraday liquidity: `(P_sell + P_buy) x dt <= e_pmi` (traded energy in MWh). Optional user
+  caps per period (user, 2026-11-25): `IntraDay0X(max_sell, max_buy)` (MW, base class `IntraDay`)
+  add `P_sell <= max_sell` / `P_buy <= max_buy` only when given (`milp_markets.add_trade_caps`).
 - The model is always quarter-hourly (user, 2026-11-13): `presetup.align_markets` puts every
   dataset of the copies on one 15 min index spanning all datasets. Conversion by dataset kind
   (`DATASET_KINDS`, by prefix): `p_` prices and `band_` / `ref_` powers are repeated, `e_`

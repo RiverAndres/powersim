@@ -16,7 +16,7 @@ from .serialize import market_inputs, system_inputs
 
 SCHEMA_VERSION = 5  # 2: P_excess_forced / _voluntary; 3: solver options, build time, gap;
 # 4: cycles_<battery> time series, equivalent_cycles from the cell energy (as the model)
-# 5: PV inputs nominal_power, tracker (None / single_axis / dual_axis), source, typical_year,
+# 5: PV inputs nominal_power, tracker (None / single_N_S / dual), source, typical_year,
 #    equivalent_hours; no tilt / azimuth / losses
 DEFAULT_RUNS_DIR = "runs"
 

@@ -70,7 +70,8 @@ SANKEY_HEIGHT = 520
 INDICATOR_CHART_HEIGHT = 340
 SPREAD_CHART_HEIGHT = 260
 MIN_PERIOD_COVERAGE = 0.25  # averages of periods covered less than this are dropped
-MARKET_PARAM_LABELS = {"act": "activation"}  # readable names of market parameters
+# Readable names of market parameters.
+MARKET_PARAM_LABELS = {"act": "activation", "max_sell": "max sell (MW)", "max_buy": "max buy (MW)"}
 REFERENCE_GREY = "#868e96"
 NO_FLOWS = "No energy flows between the assets and the grid in this run"
 
@@ -359,6 +360,9 @@ def grid_group(inputs: dict, data: pd.DataFrame) -> dict:
 
 
 PV_SOURCES = {"pvgis": "PVGIS typical year (P50)", "profile": "User profile"}
+# Labels of Photovoltaic(tracker=...); other values (runs saved before the names were fixed,
+# e.g. "single_axis") are shown with spaces instead of underscores.
+PV_TRACKERS = {None: "fixed", "single_N_S": "single axis N-S", "dual": "dual axis"}
 
 
 def pv_groups(inputs: dict, data: pd.DataFrame) -> list[dict]:
@@ -394,7 +398,8 @@ def pv_groups(inputs: dict, data: pd.DataFrame) -> list[dict]:
         if orientation:
             rows.append(stat_row("Orientation", orientation))
         if "tracker" in generator and generator.get("source") != "profile":  # PVGIS only
-            tracker = str(generator["tracker"] or "fixed").replace("_", " ")
+            tracker = generator["tracker"]
+            tracker = PV_TRACKERS.get(tracker) or str(tracker).replace("_", " ")
             rows.append(stat_row("Tracker", tracker))
         source = PV_SOURCES.get(generator.get("source"))
         if source:

@@ -81,3 +81,14 @@ def test_simultaneous_charge_and_discharge_spends_cycles():
 
     assert values(model.cycles, "b").sum() <= 0.2 + TOL
     assert cell_cycles(model, battery).sum() <= 0.2 + TOL
+
+
+@pytest.mark.parametrize("limit", ["max_cycles_day_monthly_avg", "max_cycles_day_yearly_avg"])
+def test_average_cycle_limits_are_prorated_to_the_simulated_days(limit):
+    """Two days with 0.5 cycles/day on average allow 1 cycle in total, not 0.5 x the days of the
+    whole month / year (user, 2026-11-25). Prices give room for many cycles."""
+    battery = Battery(capacity=10, rte=1, c_rate=1, name="b", **{limit: 0.5})
+
+    model = solve([0, 100] * 24, battery)  # 48 hours
+
+    assert values(model.cycles, "b").sum() == pytest.approx(1.0, abs=1e-6)

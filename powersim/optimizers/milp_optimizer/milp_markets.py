@@ -4,6 +4,21 @@ import pyomo.environ as pyo
 from ...markets.markets import AFRR, MFRR, DayAhead, IntraDay01, IntraDay02, IntraDay03
 
 
+def add_trade_caps(market, model: pyo.ConcreteModel) -> None:
+    """User caps on the power traded in an intraday market in every period
+    (``max_sell`` / ``max_buy``, MW): ``P_sell[t] <= max_sell``, ``P_buy[t] <= max_buy``.
+    Added only when the user gives them."""
+    for side in ("sell", "buy"):
+        cap = getattr(market, f"_max_{side}", None)
+        if cap is None:
+            continue
+        power = getattr(model, f"P_{side}_{market.name}")
+        model.add_component(
+            f"{side}_max_{market.name}",
+            pyo.Constraint(model.T, rule=lambda m, t, power=power, cap=cap: power[t] <= cap),
+        )
+
+
 class Milp_DayAhead(DayAhead):
     """
     Class that represents the day ahead market for the PerfectOptimizer.
@@ -216,6 +231,8 @@ class Milp_IntraDay01(IntraDay01):
             ),
         )
 
+        add_trade_caps(self, model)
+
     def results(self, model: pyo.ConcreteModel):
         records = []
 
@@ -338,6 +355,8 @@ class Milp_IntraDay02(IntraDay02):
             ),
         )
 
+        add_trade_caps(self, model)
+
     def results(self, model: pyo.ConcreteModel):
         records = []
 
@@ -459,6 +478,8 @@ class Milp_IntraDay03(IntraDay03):
                 )
             ),
         )
+
+        add_trade_caps(self, model)
 
     def results(self, model: pyo.ConcreteModel):
         records = []
