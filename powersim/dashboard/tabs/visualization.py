@@ -51,8 +51,8 @@ MARKET_OPERATION_PREFIXES = ("P_sell_", "P_buy_", "P_up_", "P_down_", "Band_up_"
 
 # Sankey nodes: label -> (color key, column). Sources on the left (PV above Grid import),
 # Battery in the middle, Grid export on the right. Loss and curtailment nodes get their own x
-# (0.8) so they are not pushed under the tall Grid export node, but are stacked with it ("out"),
-# below it. y is computed from the flows (``sankey_figure(columns=...)``) so every column fits
+# (0.72, room for labels such as "Voluntary curtailment · 3,955 MWh") so they are not pushed
+# under the tall Grid export node, but are stacked with it ("out"), below it. y is computed from the flows (``sankey_figure(columns=...)``) so every column fits
 # whatever the node sizes (a standalone battery has one tall Grid import node), with a 30 px gap
 # that keeps the labels of small nodes apart. Labels of the right-hand nodes are drawn on their
 # left (plotly does so for the last layer).
@@ -61,11 +61,26 @@ NODES = {
     "Grid import": ("grid", 0.01),
     "Battery": ("battery", 0.5),
     "Grid export": ("grid", (0.97, "out")),
-    "System losses": ("losses", (0.8, "out")),
-    "Curtailment": ("curtailment", (0.8, "out")),
-    "Battery losses": ("losses", (0.8, "out")),
+    "System losses": ("losses", (0.72, "out")),
+    "Curtailment": ("curtailment", (0.72, "out")),  # runs without the forced / voluntary split
+    "Forced curtailment": ("curtailment_forced", (0.72, "out")),
+    "Voluntary curtailment": ("curtailment_voluntary", (0.72, "out")),
+    "Battery losses": ("losses", (0.72, "out")),
 }
-SINKS = {"Curtailment", "Battery losses", "System losses"}
+# Generation row of the operation detail: PV used, then the curtailment stacked on top.
+GENERATION_COLORS = {
+    "P_generation_used": NODE_COLORS["pv"],
+    "P_excess": NODE_COLORS["curtailment"],
+    "P_excess_forced": NODE_COLORS["curtailment_forced"],
+    "P_excess_voluntary": NODE_COLORS["curtailment_voluntary"],
+}
+SINKS = {
+    "Curtailment",
+    "Forced curtailment",
+    "Voluntary curtailment",
+    "Battery losses",
+    "System losses",
+}
 SANKEY_HEIGHT = 520
 INDICATOR_CHART_HEIGHT = 340
 SPREAD_CHART_HEIGHT = 260
@@ -315,7 +330,7 @@ def detail_outputs(path, week) -> tuple:
     if not path:
         return EMPTY_FIGURE, EMPTY_FIGURE
     window = od.time_window(load_timeseries(path), week)
-    labels = od.series_labels(window.columns)
+    labels = od.series_labels([*window.columns, "P_generation_used"])
     return (
         assets_figure_from(window, labels=labels),
         markets_figure_from(window, bands_as_lines=True, labels=labels),
@@ -1117,26 +1132,65 @@ def daily_cycles_view(data: pd.DataFrame, inputs: dict) -> tuple[go.Figure, str]
 def assets_figure_from(data: pd.DataFrame, labels: dict[str, str] | None = None) -> go.Figure:
     """Generation, storage and point-of-interconnection power (rows sharing the x axis).
 
-    Storage and POI rows share their y range; generation (≥ 0) keeps its own. Rows without
-    data (e.g. no PV) are left out. ``labels`` renames the series in legends.
+    The generation row stacks the PV used and the PV curtailed (forced and voluntary, see
+    ``generation_split``), so its top is the production available. Storage and POI rows share
+    their y range; generation (≥ 0) keeps its own. Rows without data (e.g. no PV) are left out.
+    ``labels`` renames the series in legends.
     """
     rows = [
-        ("Generation modules power production", ["P_generation"], False),
-        ("Storage modules power", ["P_storage_charge", "P_storage_discharge"], True),
-        ("Power output at POI", ["P_system_export", "P_system_import"], True),
+        ("Generation modules power production", generation_split(data), False, True),
+        (
+            "Storage modules power",
+            _present(data, ["P_storage_charge", "P_storage_discharge"]),
+            True,
+            False,
+        ),
+        (
+            "Power output at POI",
+            _present(data, ["P_system_export", "P_system_import"]),
+            True,
+            False,
+        ),
     ]
-    kept = [
-        (title, frame, shared)
-        for title, variables, shared in rows
-        if not (frame := _present(data, variables)).empty and (frame.abs() > 1e-9).any().any()
-    ]
-    shared_rows = [i for i, (_, _, shared) in enumerate(kept, start=1) if shared]
+    kept = [row for row in rows if not row[1].empty and (row[1].abs() > 1e-9).any().any()]
+    shared_rows = [i for i, (_, _, shared, _) in enumerate(kept, start=1) if shared]
     return rows_figure(
-        [area_figure(frame, y_title="MW", labels=labels, unit="MW") for _, frame, _ in kept],
-        subplot_titles=[title for title, _, _ in kept],
+        [
+            area_figure(
+                frame,
+                stacked=stacked,
+                y_title="MW",
+                colors=GENERATION_COLORS,
+                labels=labels,
+                unit="MW",
+            )
+            for _, frame, _, stacked in kept
+        ],
+        subplot_titles=[title for title, *_ in kept],
         shared_y=shared_rows if len(shared_rows) > 1 else False,
         height=720,
     )
+
+
+def generation_split(data: pd.DataFrame) -> pd.DataFrame:
+    """PV production split into what is used (``P_generation_used`` = ``P_generation``, the
+    production available, minus ``P_excess``) and what is curtailed: ``P_excess_voluntary``
+    then ``P_excess_forced`` when the run stores the split, ``P_excess`` otherwise (MW, ≥ 0).
+    The column order is the stacking order, bottom to top (user, 2026-11-25: PV used,
+    voluntary, forced on top). Curtailment series that are 0 in the whole window are left
+    out."""
+    if "P_generation" not in data:
+        return pd.DataFrame(index=data.index)
+    curtailed = data["P_excess"].abs() if "P_excess" in data else 0.0
+    split = pd.DataFrame(
+        {"P_generation_used": (data["P_generation"].abs() - curtailed).clip(lower=0)},
+        index=data.index,
+    )
+    parts = ["P_excess_voluntary", "P_excess_forced"] if "P_excess_forced" in data else ["P_excess"]
+    for part in parts:
+        if part in data and (data[part].abs() > 1e-9).any():
+            split[part] = data[part].abs()
+    return split
 
 
 def markets_figure_from(

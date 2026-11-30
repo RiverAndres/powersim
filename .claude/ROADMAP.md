@@ -21,8 +21,9 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
      system efficiency both ways, plant power limits, cumulative market position in a fixed
      clearing order, free PV curtailment split into forced and voluntary.
    - Presetup (`PerfectOptimizer._presetup()` + `presetup.py`): always quarter-hourly, datasets
-     converted by kind, range = union of datasets, unpublished quarter-hours = 0 with a warning.
-   - Runs: `SCHEMA_VERSION` 2, indicators task version 6; 2025 batch of 12 cases
+     converted by kind, range = union of datasets, unpublished quarter-hours = 0 (counted in
+     the presetup report).
+   - Runs: `SCHEMA_VERSION` 5, indicators task version 8; 2025 batch of 12 cases
      (`batch-2026-11-13`).
 
    Pending:
@@ -30,10 +31,15 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
      2026-11-14: guarantee hours (`hours_up` / `hours_down`, default 1.5 h; batteries on their
      SOC trajectory, generators per period). Closed 2026-11-25: no band-in-rest-mode rule and
      no mFRR guarantee (user: not needed for an LP / MILP benchmark).
-   - Presetup: report of what it adjusted (store it in the run? Developer tab), grid-access and
-     partial-year warnings (partial year: postponed by the user).
-   - Compare the `max_cycles_day` definition of the model and the dashboard.
-   - Dashboard: show forced vs voluntary curtailment (Sandbox first).
+   - Presetup: report of what it adjusted done 2026-11-25 (optional print of `solve()` only);
+     grid-access and partial-year warnings (partial year: postponed by the user).
+   - Cycles: same definition in the model and the dashboard (done 2026-11-19, runs store
+     `cycles_<battery>`).
+   - Dashboard: show forced vs voluntary curtailment: done 2026-11-25 in Visualization
+     (Energy flows Sankey nodes, stacked generation row of the operation detail).
+   - Not in this phase (user, 2026-11-25): Developer check of simultaneous charge and
+     discharge (the run stores netted flows per battery), warm start from the LP relaxation
+     (M6). `dc_ac_ratio` stays PV peak / capacity_sell for now.
    - Simultaneous buy and sell inside one market (postponed by the user).
    - mFRR aliases in `esios_request` (user), then drop `MFRR.indicator_ids`.
 3. **Tests**: improve coverage and fixtures (real data snapshots under `tests/data/`).

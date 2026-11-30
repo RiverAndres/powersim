@@ -46,6 +46,9 @@ SERIES_LABELS = {
     "P_system_export": "Grid export",
     "P_system_import": "Grid import",
     "P_excess": "Curtailment",
+    "P_generation_used": "PV used",
+    "P_excess_forced": "Forced curtailment",
+    "P_excess_voluntary": "Voluntary curtailment",
 }
 SERIES_PREFIX_LABELS = [
     ("p_act_up_", "activation up price"),
@@ -263,7 +266,9 @@ def sankey_links(data: pd.DataFrame) -> tuple[list[tuple[str, str, float]], floa
 
     Battery losses are what enters the battery and is not discharged. System losses are the
     residual between what PV generates / the battery discharges and what reaches the grid or
-    the battery (system efficiency). Zero flows are kept (the figure drops them).
+    the battery (system efficiency). The curtailment is split into forced (does not fit
+    through the grid connection) and voluntary (by decision) when the run stores the split.
+    Zero flows are kept (the figure drops them).
     """
     flow = {label: _abs_total(data, variable) for label, variable, *_ in FLOWS}
     pv = energy(data, "P_generation")
@@ -278,7 +283,14 @@ def sankey_links(data: pd.DataFrame) -> tuple[list[tuple[str, str, float]], floa
         ("PV", "Battery", flow["PV → battery"]),
         ("Grid import", "Battery", flow["Grid → battery"]),
         ("Battery", "Grid export", flow["Battery → grid"]),
-        ("PV", "Curtailment", curtailment),
+        *(
+            [
+                ("PV", "Forced curtailment", energy(data, "P_excess_forced")),
+                ("PV", "Voluntary curtailment", energy(data, "P_excess_voluntary")),
+            ]
+            if "P_excess_forced" in data
+            else [("PV", "Curtailment", curtailment)]
+        ),
         ("PV", "System losses", _negligible(system_from_pv, pv)),
         ("Battery", "System losses", _negligible(system_from_battery, battery_in)),
         ("Battery", "Battery losses", battery_losses),

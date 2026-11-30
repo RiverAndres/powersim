@@ -26,6 +26,7 @@ from powersim.dashboard.components import (  # noqa: E402
     kpi_grid,
     kpi_group,
     kpi_tile,
+    load_timeseries,
     note,
     option_card,
     section,
@@ -164,11 +165,70 @@ def test_tabs_have_unique_prefixed_ids():
         assert all(i.startswith(f"{tab.id}-") for i in ids), ids
 
 
+def _curtailing_pv_run():
+    """PV of 8 MW on a 5 MW connection: 3 MW forced in every period; at -10 EUR/MWh the 5 MW
+    that fit are curtailed too (voluntary)."""
+    from conftest import make_day_ahead, time_index
+
+    from powersim import PerfectOptimizer, Photovoltaic, System
+
+    system = System(capacity_buy=0, capacity_sell=5, efficiency=1)
+    profile = pd.Series([8.0] * 4, index=time_index(4))
+    system.add_module(Photovoltaic.from_profile(profile, peak_power=8, name="pv"))
+    optimizer = PerfectOptimizer(system, [make_day_ahead([50, -10, 50, 50])])
+    return optimizer.solve(tee=False).results.to_run(label="PV curtailment")
+
+
+def test_energy_flows_split_the_curtailment(tmp_path):
+    """Runs with the split show forced and voluntary curtailment as two Sankey nodes."""
+    data = load_timeseries(str(_curtailing_pv_run().save(tmp_path)))
+
+    links = {(s, t): v for s, t, v in od.sankey_links(data)[0]}
+    assert links[("PV", "Forced curtailment")] == pytest.approx(12)
+    assert links[("PV", "Voluntary curtailment")] == pytest.approx(5)
+    assert ("PV", "Curtailment") not in links
+    labels = viz.energy_sankey_figure(data).data[0].node.label
+    assert any(label.startswith("Forced curtailment") for label in labels)
+
+
+def test_energy_flows_of_runs_without_the_split(pv_run):
+    data = pv_run.timeseries_wide().drop(columns=["P_excess_forced", "P_excess_voluntary"])
+    targets = {t for _, t, _ in od.sankey_links(data)[0]}
+    assert "Curtailment" in targets and "Forced curtailment" not in targets
+
+
 def test_sandbox_is_empty_without_experiments(tmp_path):
-    """All experiments were moved or discarded (2026-11-09): only a note, no callbacks."""
+    """All experiments were moved or discarded (2026-11-25): only a note, no callbacks."""
     assert "No experiments right now" in str(sandbox.layout())
     app = create_app(tmp_path)
     assert not any("sandbox-" in key for key in app.callback_map if "computed" not in key)
+
+
+def test_generation_row_stacks_pv_used_and_curtailment(tmp_path):
+    data = load_timeseries(str(_curtailing_pv_run().save(tmp_path)))
+
+    split = viz.generation_split(data)
+    assert list(split.columns) == ["P_generation_used", "P_excess_voluntary", "P_excess_forced"]
+    assert split.sum(axis=1).tolist() == pytest.approx([8.0] * len(data))  # production available
+    assert split["P_generation_used"].sum() * 0.25 == pytest.approx(15)  # 5 MW x 3 h
+    fig = viz.assets_figure_from(
+        data, labels=od.series_labels([*data.columns, "P_generation_used"])
+    )
+    generation = [t for t in fig.data if t.yaxis in (None, "y")]
+    assert {t.name for t in generation} == {
+        "PV used",
+        "Forced curtailment",
+        "Voluntary curtailment",
+    }
+    assert all(t.stackgroup == "positive" for t in generation)
+
+
+def test_generation_split_of_runs_without_the_split(pv_run):
+    data = pv_run.timeseries_wide().drop(columns=["P_excess_forced", "P_excess_voluntary"])
+    data["P_excess"] = 1.0
+    split = viz.generation_split(data)
+    assert list(split.columns) == ["P_generation_used", "P_excess"]
+    assert split["P_generation_used"].tolist() == pytest.approx([4.0] * len(data))
 
 
 def _sizing_results(sizing=None, grid=None, usage=None, afrr=None, pv=None) -> dict:
@@ -618,7 +678,7 @@ def test_detail_callback(afrr_run, tmp_path):
 
 def test_assets_rows_share_y_except_generation(pv_run):
     fig = viz.assets_figure_from(pv_run.timeseries_wide())
-    assert "P_generation" in trace_names(fig)
+    assert "P_generation_used" in trace_names(fig)
     assert fig.layout.yaxis.matches is None  # generation keeps its own range
     assert fig.layout.yaxis3.matches == "y2"  # POI matched to storage
 

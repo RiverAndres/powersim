@@ -27,7 +27,11 @@ clearing order. Module parameter coherence is done in the constructors instead (
 limits out of order and `min_power_output` without `rsoc` warn). Reserve caps against the plant
 are model constraints (`_add_reserve_limits`); MFRR downloads work. Decided by the user:
 `capacity_buy = 0` leaving markets unusable is consistent, no warning; partial-year warning
-postponed. Still open: the report of what presetup changed.
+postponed. Report done (2026-11-25): `PresetupReport` (`presetup_report()`), only printed by
+`solve(print_presetup=True)` (default off). It replaced the warning of unpublished
+quarter-hours (only counts per dataset, no dates; user). Tried and discarded by the user the
+same day: storing it in the run (`presetup.json`, schema 6) and Sandbox KPIs. PV
+construction warnings (clipping, repeated timestamps) are not in it (user: fine for now).
 
 **Candidates** (from the limit-case runs and the known bugs):
 - **Reserve market caps against the plant.** Limit `max_up` / `max_down` to what the assets can
@@ -55,8 +59,8 @@ postponed. Still open: the report of what presetup changed.
   `_model_setup()` is not needed for now.
 - Adjust or reject? Proposal: adjust and report when the intent is clear (cap a band), reject
   when it is not (incomplete market).
-- Does the presetup report go into the run? It would mean a new JSON file, so bump
-  `SCHEMA_VERSION`.
+- Does the presetup report go into the run? No for now (user, 2026-11-25): only the optional
+  print.
 
 ## Optimizers: review `PerfectOptimizer` constraints
 

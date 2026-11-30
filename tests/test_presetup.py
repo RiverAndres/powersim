@@ -206,11 +206,20 @@ def test_hourly_prices_are_repeated_and_energy_is_split():
     hours = time_index(2)
     market = _market(p_pmd=_frame(hours, [10.0, 20.0]), e_pmd=_frame(hours, [4.0, 8.0]))
 
-    grid = align_markets([market])
+    alignment = align_markets([market])
+    grid = alignment.index
 
     assert len(grid) == 8 and (grid[1] - grid[0]) == pd.Timedelta("15min")
     assert market.datasets["p_pmd"]["value"].tolist() == [10.0] * 4 + [20.0] * 4
     assert market.datasets["e_pmd"]["value"].tolist() == [1.0] * 4 + [2.0] * 4
+    info = alignment.datasets["DayAhead"]
+    assert info["p_pmd"] == {
+        "resolution_min": [60],
+        "kind": "price",
+        "conversion": "repeated",
+        "zero_filled": 0,
+    }
+    assert info["e_pmd"]["conversion"] == "spread"
 
 
 def test_hourly_afrr_band_price_is_split_not_repeated():
@@ -233,10 +242,11 @@ def test_series_that_changes_resolution():
     index = hourly.append(quarters)
     market = _market(p_pmd=_frame(index, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
 
-    grid = align_markets([market])
+    alignment = align_markets([market])
 
-    assert len(grid) == 12
+    assert len(alignment.index) == 12
     assert market.datasets["p_pmd"]["value"].tolist() == [1.0] * 4 + [2.0] * 4 + [3, 4, 5, 6]
+    assert alignment.datasets["DayAhead"]["p_pmd"]["resolution_min"] == [15, 60]
 
 
 def test_a_market_that_covers_fewer_hours_is_zero_outside_them():
@@ -248,19 +258,21 @@ def test_a_market_that_covers_fewer_hours_is_zero_outside_them():
         "e_pmi1": _frame(time_index(4)[1:3], [1.0, 1.0]),
     }
 
-    with pytest.warns(UserWarning, match=r"IntraDay01.e_pmi1: 8"):
-        grid = align_markets([day_ahead, intraday])
+    alignment = align_markets([day_ahead, intraday])
 
-    assert len(grid) == 16
+    assert len(alignment.index) == 16
+    assert alignment.datasets["IntraDay01"]["e_pmi1"]["zero_filled"] == 8
+    assert alignment.datasets["DayAhead"]["p_pmd"]["zero_filled"] == 0
     assert intraday.datasets["e_pmi1"]["value"].tolist() == [0.0] * 4 + [0.25] * 8 + [0.0] * 4
 
 
-def test_a_gap_is_zero_with_a_warning():
+def test_a_gap_is_zero_and_counted():
     index = time_index(4).delete(2)  # one hour not published
     market = _market(p_pmd=_frame(index, [1.0, 1.0, 1.0]))
 
-    with pytest.warns(UserWarning, match=r"DayAhead.p_pmd: 4"):
-        align_markets([market])
+    alignment = align_markets([market])
+
+    assert alignment.datasets["DayAhead"]["p_pmd"]["zero_filled"] == 4
 
     assert market.datasets["p_pmd"]["value"].tolist() == [1.0] * 8 + [0.0] * 4 + [1.0] * 4
 

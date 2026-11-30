@@ -13,11 +13,13 @@ from ...visualization.results import SimulationResult
 from ..optimizer import Optimizer
 from ..presetup import (
     PowerLimits,
+    PresetupReport,
     align_generators,
     align_markets,
     guarantee_windows,
     market_order,
     power_limits,
+    presetup_report,
 )
 from .milp_markets import (
     Milp_AFRR,
@@ -65,8 +67,9 @@ class PerfectOptimizer(Optimizer):
     It builds one linear (LP) or mixed-integer (MILP) model solved with HiGHS. Its result is an
     upper bound on the value the plant can capture, not a realistic operation. The model is
     quarter-hourly and spans all the markets' data, from the earliest start to the latest end
-    (quarter-hours a market does not publish count as 0, with a warning). The markets are cleared
-    in a fixed order (day-ahead, intraday 1 to 3, aFRR, mFRR), whatever the order of the list.
+    (quarter-hours a market does not publish count as 0; ``solve()`` reports them). The markets
+    are cleared in a fixed order (day-ahead, intraday 1 to 3, aFRR, mFRR), whatever the order of
+    the list.
     The model is a MILP only with batteries that have ``rsoc`` or ``resting_period``; otherwise it
     is an LP. ``solver_name`` and ``precision`` are keyword-only.
 
@@ -91,6 +94,8 @@ class PerfectOptimizer(Optimizer):
     :ivar power_limits: ``PowerLimits`` of the plant at the meter (``sell`` series and ``buy``
         value, MW), computed by ``solve()`` before building the model (``None`` until then).
     :ivar market_sequence: The markets in their clearing order (after ``solve()``).
+    :ivar presetup_report: ``PresetupReport``, what was done to the inputs before building the
+        model (after ``solve()``; ``None`` until then).
     """
 
     system_class = Milp_System
@@ -120,6 +125,7 @@ class PerfectOptimizer(Optimizer):
         self.results = None
         self.power_limits: PowerLimits | None = None
         self.market_sequence: list[Market] = []
+        self.presetup_report: PresetupReport | None = None
         self._solver_options: dict = {}
         self._tee = True
         self._build_time_s: float | None = None
@@ -127,12 +133,22 @@ class PerfectOptimizer(Optimizer):
     def _presetup(self) -> None:
         """Values the model setup needs, computed from the converted copies (functions of
         ``presetup.py``, no optimization code): every dataset on one quarter-hourly index, PV
-        production aligned to it, plant power limits and the market clearing order."""
-        index = align_markets(self.markets)
+        production aligned to it, plant power limits and the market clearing order, plus the
+        report of what was done (``presetup_report``)."""
+        alignment = align_markets(self.markets)
+        index = alignment.index
         self.timestamps = pd.DataFrame(index=index)
-        align_generators(self.system, index)
+        generators = align_generators(self.system, index)
         self.power_limits = power_limits(self.system, index)
         self.market_sequence = market_order(self.markets)
+        self.presetup_report = presetup_report(
+            self.system,
+            self.markets,
+            alignment,
+            generators,
+            self.power_limits,
+            self.market_sequence,
+        )
 
     def _model_setup(self) -> pyo.ConcreteModel:
         if self.power_limits is None:  # built without solve() (e.g. to inspect the model)
@@ -538,7 +554,9 @@ class PerfectOptimizer(Optimizer):
 
         return self.model
 
-    def solve(self, solver_options: dict | None = None, tee: bool = True):
+    def solve(
+        self, solver_options: dict | None = None, tee: bool = True, print_presetup: bool = False
+    ):
         """
         Align the input data, build the model and solve it.
 
@@ -552,6 +570,10 @@ class PerfectOptimizer(Optimizer):
             that gives its gap.
         :param tee: Print the solver log (default ``True``; turn it off when running several
             simulations at once).
+        :param print_presetup: Print what was done to the inputs before building the model
+            (default ``False``): the system with its limits and modules, each market dataset
+            (resolution, conversion to 15 min, quarter-hours not published and set to 0) and the
+            model index. It is always kept in ``presetup_report``.
         :returns: The optimizer itself, with ``model`` and ``results`` filled.
         :raises MarketDataError: If a market has no data, a dataset is empty or its periods are not
             whole multiples of 15 min.
@@ -565,6 +587,8 @@ class PerfectOptimizer(Optimizer):
         self._tee = tee
         start = time.perf_counter()
         self._presetup()
+        if print_presetup:
+            print(self.presetup_report)
         self._model_setup()
         self._objective_maximize_revenues()
         self._build_time_s = time.perf_counter() - start

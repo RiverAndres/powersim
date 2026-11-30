@@ -39,7 +39,7 @@ Approximate, as context:
 
 ## Experiments
 
-None (2026-11-09: everything was moved or discarded). The tab shows a note and registers no
+None (2026-11-25: everything was moved or discarded). The tab shows a note and registers no
 callbacks; add a section and a callback in `sandbox.py` with the next experiment.
 
 - **Derived indicators**: the computations stay in `powersim/runs/indicators.py` (pure,
@@ -106,6 +106,14 @@ callbacks; add a section and a callback in `sandbox.py` with the next experiment
 
 ## Discarded
 
+- Presetup KPIs (user, 2026-11-25: "descarto todos"): one card with the model periods,
+  markets, plant sell / buy limits, quarter-hours not published per market and PV
+  production. The presetup report stays only as the optional print of `solve()`, not stored
+  in the run.
+- Curtailment forced vs voluntary card (user, 2026-11-25): tiles (PV available, forced,
+  voluntary, voluntary at price ≤ 0) and bars per month. Replaced by the split in
+  Visualization: Energy flows Sankey nodes and the stacked generation row of the operation
+  detail.
 - Sandbox leftovers (user, 2026-11-09: "everything in the Sandbox can be discarded"; their
   useful parts were already in Visualization): summary tiles, daily TBn vs realized spread
   scatter, revenue concentration tiles + daily revenue histogram, net POI power histogram,

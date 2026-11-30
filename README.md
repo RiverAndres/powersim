@@ -313,12 +313,13 @@ An optimizer receives a system and a **list of markets** and builds the optimiza
 
 ```python
 optimizer = PerfectOptimizer(system, markets, solver_name="highs", precision=1)
-optimizer.solve(solver_options=None, tee=True)
+optimizer.solve(solver_options=None, tee=True, print_presetup=False)
 ```
 
 - `precision`: relative optimality gap in % (`mip_rel_gap`), default 1 %.
 - `solver_options`: HiGHS options that override the defaults (`{"parallel": "off", "threads": 12, "mip_heuristic_effort": 0.5}` plus the gap; `"parallel": "on"` makes HiGHS use its parallel dual simplex for LPs, which can get stuck near the optimum on large models), e.g. `{"threads": 4, "time_limit": 1800}`. They are stored in the run. With `time_limit`, if the limit is reached the best solution found is used, with a warning that gives its gap.
 - `tee`: print the solver log; turn it off when running several simulations at once.
+- `print_presetup` (default off): print what was done to the inputs before building the model, in three blocks: **System** (grid connection, plant sell / buy limits at the meter, one line per module), **Markets** (resolution of each dataset, how it was converted to 15 min and the quarter-hours not published, set to 0) and **Other** (model index). It is always kept in `optimizer.presetup_report` (not stored in the run).
 
 The solver metadata of the run (`solver.json`) includes the model build time, the solve time, the best bound and the final gap.
 

@@ -95,11 +95,18 @@ Approximate, as context:
   the battery curve is hidden when it matches the POI curve (battery-only runs).
 - **Energy flows**: balanced Sankey (system and battery losses as residuals, totals in labels;
   node y computed from the flows with `sankey_figure(columns=...)` so every column fits: fixed
-  positions cut the tall Grid import node of standalone batteries, 2026-11-09);
+  positions cut the tall Grid import node of standalone batteries, 2026-11-09); curtailment
+  split into "Forced curtailment" (gray `#868e96`) and "Voluntary curtailment" (light gray
+  `#c1c2c5`) when the run stores `P_excess_forced` / `_voluntary` (user, 2026-11-25; older runs
+  keep one "Curtailment" node); loss and curtailment nodes at x = 0.72 so their labels fit;
   energy by market; flows by period (export by source up, battery charge by source down).
 - **Battery**: SOC by period × hour; histogram of daily cycles, days above the limit in amber.
 - **Operation detail**: week selector; assets and markets at full resolution with readable
-  names, aFRR bands as dashed lines.
+  names, aFRR bands as dashed lines. The generation row stacks "PV used" (`P_generation_used`
+  = `P_generation` − `P_excess`, derived in `generation_split`: `P_generation` is the
+  production available), then the voluntary curtailment and the forced one on top (user,
+  2026-11-25;
+  `P_excess` for runs without the split), so the top of the stack is the production.
 
 ## Decisions
 

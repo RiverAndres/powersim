@@ -68,6 +68,10 @@ NODE_COLORS = {
     "grid": "#4dabf7",
     "battery": "#69db7c",
     "curtailment": "#868e96",
+    # Curtailment split (runs of schema 2 or later): forced = does not fit through the grid
+    # connection (the usual curtailment gray), voluntary = curtailed by decision (lighter).
+    "curtailment_forced": "#868e96",
+    "curtailment_voluntary": "#c1c2c5",
     "losses": "#5c5f66",
 }
 

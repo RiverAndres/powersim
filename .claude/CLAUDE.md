@@ -42,7 +42,12 @@ Strict separation between **what is studied** (domain) and **how it is optimized
     `power_limits`, `market_order`), and each optimizer composes its own in an internal method
     called first in `solve()` (`PerfectOptimizer._presetup()`: datasets on one quarter-hourly
     index, PV aligned to it, plant power limits `PowerLimits`, market clearing order
-    `market_sequence`). Named "presetup", not "presolve", on purpose.
+    `market_sequence`, plus `presetup_report`: a `PresetupReport` printed
+    by `solve(print_presetup=True)` (default `False`, user 2026-11-25) in System / Markets /
+    Other blocks (clearing order kept in the report, not printed); user 2026-11-25: only the
+    optional print, not stored in the run nor shown in the dashboard; only counts of
+    quarter-hours set to 0, no dates; PV construction warnings stay out of it). Named "presetup", not "presolve",
+    on purpose.
   - `powersim/optimizers/milp_optimizer/`: `PerfectOptimizer` (`milp_model.py`), market `Milp_*`
     classes (`milp_markets.py`) and module classes (`milp_modules.py`, with `Milp_System.module_map`).
 - Results: `powersim/visualization/results.py` (`SimulationResult`: plots and Excel export;
@@ -235,7 +240,7 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   (`DATASET_KINDS`, by prefix): `p_` prices and `band_` / `ref_` powers are repeated, `e_`
   energies are spread evenly; aFRR band prices (`p_afrr_up/down`, EUR/MW per period, no dt)
   are spread too (`DATASET_KINDS_BY_NAME`). New datasets must follow those prefixes. Quarter-hours
-  a dataset does not publish are 0 with one warning (no market: ID3 only covers 12-24 h; no
+  a dataset does not publish are 0, counted in the presetup report (no market: ID3 only covers 12-24 h; no
   activation; no volume; the 2025-04-28 blackout). Activation probabilities are clipped to
   [0, 1] (0 without reference).
 - Known bugs are covered by tests marked `xfail(strict=True)`; when fixing one, remove its marker.
