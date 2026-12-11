@@ -234,7 +234,8 @@ def hero_strip(items: list[dict], id: str | None = None):
     """One card with 2-4 big numbers inline, separated by thin vertical dividers.
 
     Each item: ``label``, ``value``, ``unit`` and optionally ``decimals`` (1), ``compact``
-    (False), ``sub`` (dim line below) and ``primary`` (accent colour).
+    (False), ``sub`` (dim line below), ``primary`` (accent colour) and ``title`` (tooltip of
+    the label; the label itself by default).
     """
     children = []
     for item in items:
@@ -245,7 +246,11 @@ def hero_strip(items: list[dict], id: str | None = None):
         children.append(
             html.Div(
                 [
-                    html.Div(item["label"], className="hero-label", title=item["label"]),
+                    html.Div(
+                        item["label"],
+                        className="hero-label",
+                        title=item.get("title") or item["label"],
+                    ),
                     html.Div(
                         [text, html.Span(unit, className="hero-unit") if unit else None],
                         className="hero-value",
@@ -299,7 +304,8 @@ def stat_list(
 ):
     """Card with compact rows "label ...... value unit" (value right-aligned, mono).
 
-    ``rows`` are ``stat_row`` dicts. ``columns`` > 1 fills the rows column by column (top to
+    ``rows`` are ``stat_row`` dicts (or ``stat_heading`` group headings). ``columns`` > 1 fills
+    the rows column by column (top to
     bottom, then the next column; ceil(n / columns) rows per column), one column on narrow
     screens. ``footnote`` adds a dim line at the bottom.
     """
@@ -317,7 +323,14 @@ def _stat_body(rows: list[dict], columns: int = 1):
     )
 
 
+def stat_heading(label: str) -> dict:
+    """Group heading row for a ``stat_list`` (small, dim, uppercase; no value)."""
+    return {"label": label, "heading": True}
+
+
 def _stat_row(row: dict):
+    if row.get("heading"):
+        return html.Div(row["label"], className="stat-heading")
     text, unit, full = format_value(row["value"], row["unit"], row["decimals"], row["compact"])
     status = row.get("status")
     classes = ["stat-row"]
@@ -408,7 +421,8 @@ def data_table(
     ``label``, optional ``color`` (swatch) and ``cells`` (one per remaining column). A cell is
     a value (str / number / None → '-') or a dict with ``value`` and optional ``sub`` (dim
     small text below), ``status`` (ok / warn / info: colours the sub) and ``title``
-    (tooltip).
+    (tooltip). Instead of ``value``, a dict may carry ``lines``: one "label  value  note" line
+    each (``table_line``), e.g. "sold 8.0 GWh" / "bought 2.1 GWh".
     """
     head = html.Thead(
         html.Tr(
@@ -433,8 +447,50 @@ def _table_row(row: dict):
     return html.Tr([label, *[_table_cell(cell) for cell in row.get("cells", [])]])
 
 
+def table_line(
+    label: str,
+    value: str,
+    note: str | None = None,
+    status: str | None = None,
+    dim=False,
+    ref: str | None = None,
+) -> dict:
+    """One line of a multi-line ``data_table`` cell: a dim ``label``, the ``value`` (mono)
+    and an optional small ``note`` after it, coloured by ``status`` (ok / warn / info), then an
+    optional faint ``ref`` (what the note compares with, e.g. "avg 62.1").
+    ``dim`` shows the whole line in the faint colour (a reference, e.g. a market average)."""
+    return {
+        "label": label,
+        "value": value,
+        "note": note,
+        "status": status,
+        "dim": dim,
+        "ref": ref,
+    }
+
+
+def _table_line(line: dict):
+    status = line.get("status")
+    note_class = f"table-line-note table-{status}" if status in STATUSES else "table-line-note"
+    return html.Div(
+        [
+            html.Span(line["label"], className="table-line-label"),
+            html.Span(line["value"], className="table-line-value"),
+            html.Span(line["note"], className=note_class) if line.get("note") else None,
+            html.Span(line["ref"], className="table-line-ref") if line.get("ref") else None,
+        ],
+        className="table-line table-line-dim" if line.get("dim") else "table-line",
+    )
+
+
 def _table_cell(cell):
     cell = cell if isinstance(cell, dict) else {"value": cell}
+    if cell.get("lines"):
+        return html.Td(
+            [_table_line(line) for line in cell["lines"]],
+            className="table-num table-lines",
+            title=cell.get("title"),
+        )
     value = cell.get("value")
     text = "-" if value is None or value == "" else str(value)
     status = cell.get("status")

@@ -86,11 +86,3 @@ def test_revenues_are_power_times_price_times_dt(solved):
     expected = (net * values(model.p_Milp_DayAhead) * values(model.dt)).sum()
 
     assert pyo.value(model.objective) == pytest.approx(expected, abs=1e-4)
-
-
-def test_battery_results_energy(solved):
-    optimizer, _ = solved
-    df = optimizer.results.operation_storage_list[0]
-
-    np.testing.assert_allclose(df["E_discharge"], df["P_discharge"] * df["dt"], atol=TOL)
-    np.testing.assert_allclose(df["E_charge"], df["P_charge"] * df["dt"], atol=TOL)

@@ -91,7 +91,28 @@ html, body {
   overflow-y: auto;
 }
 
-.sidebar-left { width: 220px; border-right: 1px solid var(--border); }
+.sidebar-left {
+  width: 220px;
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+/* Free "about" text: discreet greys, always at the bottom of the left panel (the panel is as
+   tall as the window and a flex column, so margin-top: auto pushes it down). */
+.sidebar-about {
+  margin-top: auto;
+  padding-top: 16px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-faint);
+  opacity: 0.8;
+}
+.sidebar-about p { margin: 0 0 4px; }
+.sidebar-about p:last-child { margin-bottom: 0; }
+.sidebar-about strong { color: var(--text-dim); font-weight: 500; }
+.sidebar-about a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-strong); }
+.sidebar-about a:hover { color: var(--text-dim); }
 .sidebar-right { border-left: 1px solid var(--border); }
 
 .sidebar-head {
@@ -505,6 +526,16 @@ body {
 .stat-primary .stat-value { color: var(--accent); }
 .stat-primary .stat-label { color: var(--text); }
 .stat-warn .stat-value { color: var(--warn); }
+/* Group heading inside a stat list (e.g. "Not delivered to the grid"). */
+.stat-heading {
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  padding: 14px 0 4px;
+  border-bottom: 1px solid var(--border);
+}
 
 /* Compact table: dim header, thin separators, numbers right-aligned in mono. */
 .table-scroll { overflow-x: auto; }
@@ -526,6 +557,13 @@ body {
 .data-table .table-num { text-align: right; width: 1%; white-space: nowrap; padding-left: 24px; }
 .table-value { font-family: var(--font-mono); font-weight: 600; white-space: nowrap; }
 .table-sub { font-size: 11px; color: var(--text-faint); white-space: nowrap; }
+/* Multi-line cells: "label  value  note" per line, right-aligned. */
+.table-line { display: flex; justify-content: flex-end; align-items: baseline; gap: 6px; line-height: 1.5; white-space: nowrap; }
+.table-line-label { font-size: 11px; color: var(--text-faint); }
+.table-line-value { font-family: var(--font-mono); font-weight: 600; }
+.table-line-note { font-size: 11px; color: var(--text-faint); min-width: 44px; text-align: right; }
+.table-line-ref { font-size: 11px; color: var(--text-faint); min-width: 64px; text-align: right; }
+.table-line-dim .table-line-value { font-weight: 400; color: var(--text-faint); }
 .table-ok { color: var(--positive); }
 .table-warn { color: var(--warn); }
 .table-info { color: var(--accent); }

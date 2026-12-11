@@ -29,7 +29,13 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
-from ._series import battery_ratings, energy, period_hours, plant_cycles
+from ._series import (
+    battery_ratings,
+    energy,
+    period_hours,
+    plant_cycles,
+    run_flows,
+)
 
 REVENUE_PREFIX = "B_benefit_"
 LIMIT_SHARE = 0.99  # grid limit reached at ≥ 99 % of the connection capacity
@@ -826,15 +832,14 @@ def sizing(inputs: dict, data: pd.DataFrame) -> Indicator:
                 kpis["pv_hours_export_limit_share"] = _ratio(
                     dt[producing & at_limit].sum(), dt[producing].sum()
                 )
-        from_pv = _magnitude(data, "P_storage_charge_generation")
-        from_grid = _magnitude(data, "P_storage_charge_grid")
-        kpis["battery_charge_from_pv_share"] = _ratio(
-            (from_pv * dt).sum(), ((from_pv + from_grid) * dt).sum()
-        )
+        flows = run_flows(data)
+        from_pv = flows["P_flow_pv_battery"]
+        charged = from_pv + flows["P_flow_grid_battery"]
+        kpis["battery_charge_from_pv_share"] = _ratio((from_pv * dt).sum(), (charged * dt).sum())
         soc_columns = [c for c in data.columns if c.startswith("SOC_")]
         if soc_columns and price is not None:
             full = data[soc_columns].mean(axis=1) >= (ratings["soc_max"] or 1.0) - 0.01
-            sold = _magnitude(data, "P_system_sell_generation") * dt
+            sold = flows["P_flow_pv_grid"] * dt
             spilled = sold.where(price <= 0, 0.0) + excess
             kpis["pv_spilled_battery_full_mwh"] = float(spilled[full].sum())
 

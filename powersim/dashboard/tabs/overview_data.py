@@ -15,8 +15,9 @@ from ...runs._series import (
     period_hours,
     plant_cycles,
     plant_ratings,  # noqa: F401 - used by visualization as od.plant_ratings
+    run_flows,
+    system_efficiency,
 )
-from ..formatting import compact_text
 
 REVENUE_PREFIX = "B_benefit_"
 REVENUE_STREAM_PREFIX = "B_"
@@ -24,18 +25,25 @@ ENERGY_PREFIX = "E_"
 PRICE_PREFIX = "p_"
 SOC_PREFIX = "SOC_"
 MARKET_ENERGY_PREFIXES = ("E_sell_", "E_buy_", "E_up_", "E_down_")
-SYSTEM_SELL_PREFIX = "E_system_sell_"
 DETAIL_DAYS = 7
 SMALL_SHARE = 0.005  # bars below 0.5% of the reference are hidden (listed in a footnote)
 
-# Energy flows between PV, battery and grid: (label, variable, color key, side). Charges are
-# stored negative in the run; flows are positive energies. Side: +1 export, -1 battery charge.
+# Energy flows between PV, battery and grid at the plant's internal node: (label, column, color
+# key, side). Side: +1 to the grid, -1 into the battery. Battery -> grid is the discharge.
 FLOWS = [
-    ("PV → grid", "E_system_sell_generation", "pv_to_grid", 1),
-    ("Battery → grid", "E_system_sell_storage", "battery_to_grid", 1),
-    ("PV → battery", "E_storage_charge_generation", "pv_to_battery", -1),
-    ("Grid → battery", "E_storage_charge_grid", "grid_to_battery", -1),
+    ("PV → grid", "P_flow_pv_grid", "pv_to_grid", 1),
+    ("Battery → grid", "P_storage_discharge", "battery_to_grid", 1),
+    ("PV → battery", "P_flow_pv_battery", "pv_to_battery", -1),
+    ("Grid → battery", "P_flow_grid_battery", "grid_to_battery", -1),
 ]
+
+# PV the plant leaves unused (P_excess, split into P_excess_forced / _voluntary). Not called
+# "curtailment" in the UI (user, 2026-12-02): the grid operator's curtailment is not simulated,
+# so that word would suggest it is. Grid limit = does not fit through the connection; economic
+# = left by choice (prices <= 0, backing a downward band...).
+UNUSED_PV = "Unused PV"
+UNUSED_GRID = "Unused PV (grid limit)"
+UNUSED_ECONOMIC = "Unused PV (economic)"
 
 # Human labels of operation series in the detail charts: fixed names, then "<market> <what>"
 # by prefix (longest prefixes first).
@@ -45,10 +53,11 @@ SERIES_LABELS = {
     "P_storage_discharge": "Battery discharge",
     "P_system_export": "Grid export",
     "P_system_import": "Grid import",
-    "P_excess": "Curtailment",
+    "P_excess": UNUSED_PV,
     "P_generation_used": "PV used",
-    "P_excess_forced": "Forced curtailment",
-    "P_excess_voluntary": "Voluntary curtailment",
+    "P_excess_forced": UNUSED_GRID,
+    "P_excess_voluntary": UNUSED_ECONOMIC,
+    "P_clipping": "Inverter clipping",
 }
 SERIES_PREFIX_LABELS = [
     ("p_act_up_", "activation up price"),
@@ -62,12 +71,8 @@ SERIES_PREFIX_LABELS = [
     ("P_down_", "activation down"),
     ("Band_up_", "band up"),
     ("Band_down_", "band down"),
+    ("SOC_", "SOC"),
 ]
-
-# Checks thresholds.
-BALANCE_TOLERANCE = 0.001  # largest node imbalance, share of the energy entering the system
-EXPORT_TOLERANCE = 0.001  # relative difference between the two export measures
-CURTAILMENT_WARNING = 0.05  # share of PV generation
 
 
 # ---------- Period ----------
@@ -124,18 +129,6 @@ def partial_periods(index: pd.DatetimeIndex, rule: PeriodRule) -> pd.Series:
     return pd.Series(notes, dtype=str)
 
 
-def day_coverage(days: pd.DatetimeIndex, rule: PeriodRule) -> pd.Series:
-    """Per aggregated period, the share (0-1) of its calendar days present in ``days`` (one
-    entry per day, e.g. a daily table index)."""
-    if len(days) == 0:
-        return pd.Series(dtype=float)
-    counts = aggregate(pd.DataFrame({"days": 1.0}, index=days), rule)["days"]
-    return pd.Series(
-        {start: n / ((start + rule.offset) - start).days for start, n in counts.items()},
-        dtype=float,
-    )
-
-
 def period_days(period: dict) -> float | None:
     """Length of the simulated period in days (from ``run.inputs['period']``)."""
     dt_hours = period.get("dt_hours") or []
@@ -175,34 +168,101 @@ def by_market(data: pd.DataFrame, prefix: str) -> pd.DataFrame:
     return data[selected].rename(columns=lambda c: c.removeprefix(prefix))
 
 
-def captured_prices(data: pd.DataFrame) -> list[dict]:
-    """Average captured price per market and direction: ``B_<dir>_<m>`` / ``E_<dir>_<m>``.
+def cleared_periods(market_data: pd.DataFrame | None, market: str) -> pd.Series | None:
+    """Periods in which ``market`` cleared: any of its stored volumes (``e_*`` datasets, not
+    the ``*_realized`` activations) is not 0. The run stores the market data on the model index
+    with 0 where the market published nothing (e.g. IntraDay03 before noon, the 2025-04-28
+    blackout). None without volumes for that market."""
+    if market_data is None or market_data.empty:
+        return None
+    dataset = market_data["dataset"]
+    rows = market_data[
+        (market_data["market"] == market)
+        & dataset.str.startswith("e_")
+        & ~dataset.str.endswith("_realized")
+    ]
+    if rows.empty:
+        return None
+    volumes = rows.pivot_table(index="time", columns="dataset", values="value", aggfunc="first")
+    return (volumes.abs() > 0).any(axis=1)
 
-    Pairs with (almost) no energy are skipped. ``market_avg`` is the time-average market price
-    ``p_<m>`` (None if missing). Items: ``market, direction, price, market_avg`` (€/MWh).
+
+def market_average_price(
+    data: pd.DataFrame, market: str, market_data: pd.DataFrame | None = None
+) -> float | None:
+    """Time-average price ``p_<market>`` (€/MWh) over the periods in which the market cleared
+    (``cleared_periods``; all periods without market data). None without a price."""
+    column = f"{PRICE_PREFIX}{market}"
+    if column not in data:
+        return None
+    price = data[column]
+    cleared = cleared_periods(market_data, market)
+    if cleared is not None:
+        mask = cleared.reindex(price.index, fill_value=False).to_numpy()
+        if mask.any():
+            price = price[mask]
+    return float(price.mean())
+
+
+def market_activity(data: pd.DataFrame, market_data: pd.DataFrame | None = None) -> dict:
+    """What the plant did in each market over the run (market name -> dict).
+
+    Energy markets (``E_sell_`` / ``E_buy_`` columns), ``kind="energy"``: ``sold``,
+    ``bought`` and ``net`` = sold − bought (MWh); ``sell_price`` / ``buy_price``: captured
+    prices = revenue / energy (€/MWh, None without energy); ``market_avg``: market price
+    averaged over the periods it cleared (``market_average_price``).
+
+    Reserve markets, ``kind="reserve"``, per direction ("up", "down"): ``band`` (aFRR
+    ``Band_*``) or ``offer`` (mFRR ``Offer_*``) average power (MW, time-weighted, absolute;
+    None when the market has none), ``activated`` energy (MWh, absolute), ``band_price``:
+    band revenue / Σ band × dt (€/MW·h, availability paid per hour of band) and
+    ``activation_price``: energy-weighted activation price = activation revenue / activated
+    energy with its sign (up +, down −, as export / import; user 2026-12-03): the price is
+    the market's, whatever its sign. A down activation at −10 €/MWh shows −10 and earns
+    (−energy × −10 > 0); at +19 it shows +19 and pays, like buying energy.
     """
-    prices = []
+    dt = period_hours(data.index)
+    hours = float(dt.sum()) or 1.0
+
+    def total(column):
+        return float(data[column].sum()) if column in data else 0.0
+
+    def ratio(numerator, denominator):
+        return numerator / denominator if abs(denominator) > 1e-6 else None
+
+    def mean_power(column):
+        return float((data[column].abs() * dt).sum()) / hours if column in data else None
+
+    activity = {}
     for market in markets(data):
-        for column in data.columns:
-            if not (column.startswith(ENERGY_PREFIX) and column.endswith(f"_{market}")):
-                continue
-            direction = column.removeprefix(ENERGY_PREFIX).removesuffix(f"_{market}")
-            revenue_column = f"{REVENUE_STREAM_PREFIX}{direction}_{market}"
-            total_energy = float(data[column].sum())
-            if revenue_column not in data or abs(total_energy) < 1e-6:
-                continue
-            market_price = f"{PRICE_PREFIX}{market}"
-            prices.append(
-                {
-                    "market": market,
-                    "direction": direction,
-                    "price": float(data[revenue_column].sum()) / total_energy,
-                    "market_avg": float(data[market_price].mean())
-                    if market_price in data
-                    else None,
-                }
-            )
-    return prices
+        if f"E_sell_{market}" in data or f"E_buy_{market}" in data:
+            sold, bought = total(f"E_sell_{market}"), -total(f"E_buy_{market}")
+            activity[market] = {
+                "kind": "energy",
+                "sold": sold,
+                "bought": bought,
+                "net": sold - bought,
+                "sell_price": ratio(total(f"B_sell_{market}"), sold),
+                "buy_price": ratio(-total(f"B_buy_{market}"), bought),
+                "market_avg": market_average_price(data, market, market_data),
+            }
+            continue
+        entry = {"kind": "reserve"}
+        for direction, sign in (("up", 1.0), ("down", -1.0)):
+            band = f"Band_{direction}_{market}"
+            band_hours = float((data[band].abs() * dt).sum()) if band in data else 0.0
+            activated = abs(total(f"E_{direction}_{market}"))
+            entry[direction] = {
+                "band": mean_power(band),
+                "offer": mean_power(f"Offer_{direction}_{market}"),
+                "activated": activated,
+                "band_price": ratio(total(f"B_band_{direction}_{market}"), band_hours)
+                if band in data
+                else None,
+                "activation_price": ratio(total(f"B_act_{direction}_{market}"), sign * activated),
+            }
+        activity[market] = entry
+    return activity
 
 
 def revenue_streams(data: pd.DataFrame) -> tuple[pd.Series, dict[str, str]]:
@@ -253,49 +313,94 @@ def hide_small(values: pd.Series, reference: float, what: str) -> tuple[pd.Serie
 
 
 def flows_frame(data: pd.DataFrame) -> pd.DataFrame:
-    """The PV/battery/grid flows per period (MWh): exports positive, battery charges negative."""
-    present = [flow for flow in FLOWS if flow[1] in data]
+    """The PV/battery/grid flows per period (MWh) at the internal node, before the system
+    efficiency: to the grid positive, into the battery negative. Stored in runs of schema 7+,
+    computed for older runs (``run_flows``)."""
+    split = run_flows(data)
+    discharge = (
+        data["P_storage_discharge"] if "P_storage_discharge" in data else 0.0 * split.iloc[:, 0]
+    )
+    split = split.assign(P_storage_discharge=discharge)
+    hours = period_hours(data.index)
     return pd.DataFrame(
-        {label: side * data[variable].abs() for label, variable, _, side in present},
+        {label: side * split[column].abs() * hours for label, column, _, side in FLOWS},
         index=data.index,
     )
 
 
-def sankey_links(data: pd.DataFrame) -> tuple[list[tuple[str, str, float]], float]:
+def sankey_links(
+    data: pd.DataFrame, inputs: dict | None = None
+) -> tuple[list[tuple[str, str, float]], float]:
     """Energy flows (source, target, MWh) and the PV generation (MWh).
 
-    Battery losses are what enters the battery and is not discharged. System losses are the
+    Battery losses are what enters the battery and is neither discharged nor left in it at the
+    end (``battery_stored_change``, needs ``inputs``): energy left at the end goes to "Left in
+    battery", energy stored at the start comes from "Initial charge". System losses are the
     residual between what PV generates / the battery discharges and what reaches the grid or
-    the battery (system efficiency). The curtailment is split into forced (does not fit
-    through the grid connection) and voluntary (by decision) when the run stores the split.
+    the battery (system efficiency). The PV the plant leaves unused is split into the part that
+    does not fit through the grid connection and the part left by choice (economic) when the run
+    stores the split. The inverter clipping (``P_clipping``, runs of schema 6+) leaves PV too,
+    so the PV node and the returned generation are the production before the inverter limit.
     Zero flows are kept (the figure drops them).
     """
-    flow = {label: _abs_total(data, variable) for label, variable, *_ in FLOWS}
+    # Built from the exact run totals (user, 2026-12-02), not from the per-period flow split
+    # (E_system_sell_* / E_storage_charge_*): with the meter netted per period that split put
+    # more energy into the battery than it charged. Only the batteries take from the grid and
+    # only the grid takes from the batteries, so: grid -> battery = import x efficiency, battery
+    # -> grid = discharge x efficiency (at the meter), PV gets the rest of each; every flow at
+    # the meter, losses in between.
     pv = energy(data, "P_generation")
-    curtailment = energy(data, "P_excess")
+    clipping = energy(data, "P_clipping")
+    unused = energy(data, "P_excess")
+    charged = energy(data, "P_storage_charge")
     discharged = energy(data, "P_storage_discharge")
-    battery_in = flow["PV → battery"] + flow["Grid → battery"]
-    battery_losses = max(battery_in - discharged, 0.0)
-    system_from_pv = max(pv - flow["PV → grid"] - flow["PV → battery"] - curtailment, 0.0)
-    system_from_battery = max(battery_in - battery_losses - flow["Battery → grid"], 0.0)
+    exported = energy(data, "P_system_export")
+    imported = energy(data, "P_system_import")
+    stored = battery_stored_change(data, inputs or {})
+    efficiency = system_efficiency(inputs)
+    grid_to_battery = min(imported * efficiency, charged)
+    pv_to_battery = max(charged - grid_to_battery, 0.0)
+    battery_to_grid = min(discharged * efficiency, exported)
+    pv_to_grid = min(max(exported - battery_to_grid, 0.0), max(pv - unused - pv_to_battery, 0.0))
+    battery_losses = max(charged - discharged - stored, 0.0)
+    # PV-side residual: transformer losses plus energy the model imports and exports in the
+    # same period (only the netted meter is in the run), so the PV node balances exactly.
+    system_from_pv = max(pv - unused - pv_to_battery - pv_to_grid, 0.0)
+    system_from_battery = max(discharged - battery_to_grid, 0.0)
     links = [
-        ("PV", "Grid export", flow["PV → grid"]),
-        ("PV", "Battery", flow["PV → battery"]),
-        ("Grid import", "Battery", flow["Grid → battery"]),
-        ("Battery", "Grid export", flow["Battery → grid"]),
+        ("PV", "Grid export", pv_to_grid),
+        ("PV", "Battery", pv_to_battery),
+        ("Grid import", "Battery", grid_to_battery),
+        ("Grid import", "System losses", max(imported - grid_to_battery, 0.0)),
+        ("Initial charge", "Battery", max(0.0, -stored)),
+        ("Battery", "Grid export", battery_to_grid),
         *(
             [
-                ("PV", "Forced curtailment", energy(data, "P_excess_forced")),
-                ("PV", "Voluntary curtailment", energy(data, "P_excess_voluntary")),
+                ("PV", UNUSED_GRID, energy(data, "P_excess_forced")),
+                ("PV", UNUSED_ECONOMIC, energy(data, "P_excess_voluntary")),
             ]
             if "P_excess_forced" in data
-            else [("PV", "Curtailment", curtailment)]
+            else [("PV", UNUSED_PV, unused)]
         ),
+        ("PV", "Inverter clipping", clipping),
         ("PV", "System losses", _negligible(system_from_pv, pv)),
-        ("Battery", "System losses", _negligible(system_from_battery, battery_in)),
+        ("Battery", "System losses", _negligible(system_from_battery, charged)),
         ("Battery", "Battery losses", battery_losses),
+        ("Battery", "Left in battery", max(stored, 0.0)),
     ]
-    return links, pv
+    return links, pv + clipping
+
+
+def battery_stored_change(data: pd.DataFrame, inputs: dict) -> float:
+    """Energy in the batteries at the end minus at the start (MWh, in the cells): last
+    ``SOC_<name>`` minus ``soc_initial``, times the capacity. 0 without batteries or SOC."""
+    total = 0.0
+    for battery in inputs.get("batteries", []):
+        column = f"{SOC_PREFIX}{battery.get('name')}"
+        if column in data and len(data) and battery.get("capacity"):
+            start = battery.get("soc_initial") or 0.0
+            total += (float(data[column].iloc[-1]) - start) * battery["capacity"]
+    return total if abs(total) > 1e-6 else 0.0
 
 
 # ---------- Battery ----------
@@ -316,138 +421,115 @@ def cycle_limit(inputs: dict) -> float | None:
     return min(limits) if limits else None
 
 
-def soc_grid(data: pd.DataFrame, by_month: bool) -> pd.DataFrame:
-    """Mean SOC of all batteries (0-1): hour of day (rows) × month or day (columns)."""
+SOC_MAX_BINS = 48  # columns of the SOC heatmap at most (user, 2026-12-03)
+
+
+@dataclass(frozen=True)
+class TimeBins:
+    """Consecutive time bins: ``edges`` are the n + 1 boundaries (UTC), ``noun`` names one bin
+    ("half-month") and ``tick_unit`` the period that gets one axis label: the bin itself, or
+    the month for half-months (labels stay one per month)."""
+
+    edges: pd.DatetimeIndex
+    noun: str
+    tick_unit: str  # "bin" or "month"
+    tick_format: str
+
+    @property
+    def starts(self) -> pd.DatetimeIndex:
+        return self.edges[:-1]
+
+    def labels(self) -> list[str]:
+        """Hover label of each bin: "16–31 Jan 2025", "Jan 2025", "Jan–Mar 2025"..."""
+        return [_bin_label(a, b) for a, b in zip(self.edges[:-1], self.edges[1:], strict=True)]
+
+    def ticks(self) -> tuple[pd.DatetimeIndex, list[str]]:
+        """Centre and label of every tick unit (whole months for half-month bins)."""
+        if self.tick_unit == "month":
+            bounds = [e for e in self.edges if e.day == 1]
+            bounds = sorted({self.edges[0], *bounds, self.edges[-1]})
+        else:
+            bounds = list(self.edges)
+        starts, ends = pd.DatetimeIndex(bounds[:-1]), pd.DatetimeIndex(bounds[1:])
+        centres = starts + (ends - starts) / 2
+        return centres, [s.strftime(self.tick_format) for s in starts]
+
+
+# Bin candidates, finest first: (noun, pandas frequency, tick unit, tick label format).
+_SHORT_RUN_BINS = [("day", "D", "bin", "%d %b"), ("week", "W-MON", "bin", "%d %b<br>%Y")]
+_LONG_RUN_BINS = [
+    ("half-month", "SMS-16", "month", "%b<br>%Y"),
+    ("month", "MS", "bin", "%b<br>%Y"),
+    ("2 months", "2MS", "bin", "%b<br>%Y"),
+    ("quarter", "3MS", "bin", "%b<br>%Y"),
+    ("half-year", "6MS", "bin", "%b<br>%Y"),
+    ("year", "12MS", "bin", "%Y"),
+]
+
+
+def soc_bins(index: pd.DatetimeIndex, max_bins: int = SOC_MAX_BINS) -> TimeBins:
+    """Columns of the SOC heatmap: the finest bins with at most ``max_bins`` columns. Runs
+    longer than 90 days (monthly charts) start at half-months (1st-15th, 16th-end; user,
+    2026-12-03), shorter runs at days, then weeks; above, months, 2 months, quarters..."""
+    candidates = _LONG_RUN_BINS if period_rule(index) is MONTHLY else _SHORT_RUN_BINS
+    candidates = candidates + [c for c in _LONG_RUN_BINS if c not in candidates]
+    for candidate in candidates:
+        edges = _bin_edges(index, candidate[1])
+        if len(edges) - 1 <= max_bins:
+            break
+    noun, _, tick_unit, tick_format = candidate
+    return TimeBins(edges, noun, tick_unit, tick_format)
+
+
+def _bin_edges(index: pd.DatetimeIndex, freq: str) -> pd.DatetimeIndex:
+    """Boundaries of the ``freq`` bins covering ``index`` (first <= index.min(), last > max)."""
+    first, last = index.min(), index.max()
+    day = first.normalize()
+    if freq == "D":
+        start = day
+    elif freq == "W-MON":
+        start = day - pd.Timedelta(days=day.dayofweek)
+    elif freq == "SMS-16":
+        start = day.replace(day=1 if day.day < 16 else 16)
+    else:  # k months, aligned on January
+        months = int(freq.removesuffix("MS") or 1)
+        start = day.replace(day=1, month=(day.month - 1) // months * months + 1)
+    edges = pd.date_range(start, last + pd.DateOffset(years=1, days=1), freq=freq)
+    return edges[: edges.searchsorted(last, side="right") + 1]
+
+
+def _bin_label(start: pd.Timestamp, end: pd.Timestamp) -> str:
+    last = end - pd.Timedelta(days=1)
+    if end - start <= pd.Timedelta(days=1):
+        return start.strftime("%d %b %Y")
+    if start.day == 1 and end.day == 1:  # whole months
+        if (start.year, start.month) == (last.year, last.month):
+            return start.strftime("%b %Y")
+        if start.year == last.year:
+            return f"{start:%b}–{last:%b %Y}"
+        return f"{start:%b %Y} – {last:%b %Y}"
+    if (start.year, start.month) == (last.year, last.month):
+        return f"{start.day}–{last.day} {start:%b %Y}"
+    return f"{start.day} {start:%b} – {last.day} {last:%b %Y}"
+
+
+def soc_grid(data: pd.DataFrame, bins: TimeBins | None = None) -> pd.DataFrame:
+    """Mean SOC of all batteries (0-1): hour of day (rows) × time bin (columns, one per bin
+    of ``bins``, labelled by its start; NaN where a bin has no data). ``bins`` defaults to
+    ``soc_bins(data.index)``."""
     soc_columns = [c for c in data.columns if c.startswith(SOC_PREFIX)]
     if not soc_columns:
         return pd.DataFrame()
+    bins = bins or soc_bins(data.index)
     soc = data[soc_columns].mean(axis=1)
-    pattern = "%Y-%m-01" if by_month else "%Y-%m-%d"
-    column = pd.DatetimeIndex(soc.index.strftime(pattern))
-    return soc.groupby([column, soc.index.hour]).mean().unstack(level=0).sort_index()
+    position = bins.edges.searchsorted(soc.index, side="right") - 1
+    grid = soc.groupby([position, soc.index.hour]).mean().unstack(level=0).sort_index()
+    grid = grid.reindex(columns=range(len(bins.starts)))
+    grid.columns = bins.starts
+    return grid
 
 
-# ---------- Checks ----------
-
-
-def run_checks(inputs: dict, kpis: dict, data: pd.DataFrame) -> list[dict]:
-    """Sanity checks of a run, as ``check_tile`` arguments (label, value, status, detail).
-
-    Battery checks only for runs with a battery, curtailment only for runs with PV.
-    """
-    links, pv = sankey_links(data)
-    checks = []
-    if has_battery(inputs):
-        checks.append(check_cycle_limit(daily_cycles(data, inputs), cycle_limit(inputs)))
-        checks.append(check_simultaneous(data))
-    checks.append(check_energy_balance(links, pv))
-    checks.append(check_export(data, kpis.get("energy_exported_MWh")))
-    if has_pv(inputs, data):
-        checks.append(check_curtailment(kpis.get("excess_energy_MWh"), pv))
-    return checks
-
-
-def indicator_checks(negative_prices: dict | None, exported_mwh) -> list[dict]:
-    """Checks from derived indicators (``Indicator.kpis`` of ``negative_prices``, ``None`` when
-    the indicator is not available), as ``check_list`` rows."""
-    checks = []
-    if negative_prices is not None:
-        mwh = negative_prices.get("export_at_nonpositive_mwh")
-        share = mwh / exported_mwh if mwh is not None and exported_mwh else None
-        detail = [f"{share:.1%} of exported energy"] if share is not None else []
-        if negative_prices.get("price_market"):
-            detail.append(f"{negative_prices['price_market']} price")
-        checks.append(
-            {
-                "label": "Exports at price ≤ 0",
-                "value": compact_text(mwh, "MWh") if mwh is not None else None,
-                "status": "info",
-                "detail": " · ".join(detail) or None,
-            }
-        )
-    return checks
-
-
-def check_cycle_limit(cycles: pd.Series, limit: float | None) -> dict:
-    """Days whose equivalent cycles exceed the battery daily limit."""
-    peak = f"max {cycles.max():.2f}/day" if len(cycles) else None
-    check = {"label": "Daily cycle limit", "status": "info", "detail": peak}
-    if limit is None:
-        return {**check, "value": "no limit set"}
-    days = int((cycles > limit + 1e-9).sum())
-    return {
-        **check,
-        "value": f"{days} days above {limit:g}/day",
-        "status": "warn" if days else "ok",
-        "detail": f"{peak} · daily discharged / capacity" if peak else None,
-    }
-
-
-def check_simultaneous(data: pd.DataFrame) -> dict:
-    """Periods where the battery charges and discharges at the same time (allowed)."""
-    check = {
-        "label": "Simultaneous charge and discharge",
-        "status": "info",
-        "detail": "allowed by the model",
-    }
-    if "P_storage_charge" not in data or "P_storage_discharge" not in data:
-        return {**check, "value": None}
-    both = (data["P_storage_charge"].abs() > 1e-6) & (data["P_storage_discharge"].abs() > 1e-6)
-    share = both.mean() if len(both) else 0.0
-    return {**check, "value": f"{int(both.sum()):,} periods ({share:.1%})"}
-
-
-def check_energy_balance(links: list[tuple[str, str, float]], pv: float) -> dict:
-    """Largest imbalance of the energy flows (PV against its generation, every node with
-    inflows and outflows), as a share of the energy entering the system."""
-    inflow, outflow = {}, {}
-    for source, target, value in links:
-        if not value:
-            continue
-        outflow[source] = outflow.get(source, 0.0) + value
-        inflow[target] = inflow.get(target, 0.0) + value
-    if pv:
-        inflow["PV"] = inflow.get("PV", 0.0) + pv
-    imbalance = max(
-        (abs(inflow[node] - outflow[node]) for node in inflow if node in outflow), default=0.0
-    )
-    entering = pv + outflow.get("Grid import", 0.0)
-    share = imbalance / (entering or 1.0)
-    return {
-        "label": "Energy balance",
-        "value": f"{share:.3%} max imbalance",
-        "status": "ok" if share < BALANCE_TOLERANCE else "warn",
-        "detail": f"largest node gap {compact_text(imbalance, 'MWh')} · share of energy in",
-    }
-
-
-def check_export(data: pd.DataFrame, exported_kpi: float | None) -> dict:
-    """Exported energy measured two ways: Σ E_system_sell_* (flows) and the run KPI."""
-    flows = sum(_abs_total(data, c) for c in data.columns if c.startswith(SYSTEM_SELL_PREFIX))
-    check = {"label": "Export consistency", "status": "info"}
-    if not exported_kpi:
-        return {**check, "value": compact_text(flows, "MWh"), "detail": "no export KPI"}
-    difference = flows / exported_kpi - 1
-    return {
-        **check,
-        "value": f"{compact_text(flows, 'MWh')} vs {compact_text(exported_kpi, 'MWh')}",
-        "status": "warn" if abs(difference) > EXPORT_TOLERANCE else "ok",
-        "detail": f"Δ {difference:+.2%} · Σ E_sell vs Σ P_export·dt",
-    }
-
-
-def check_curtailment(excess: float | None, pv: float) -> dict:
-    """Curtailed energy as a share of PV generation."""
-    check = {"label": "Curtailment", "status": "info"}
-    if excess is None or not pv:
-        return {**check, "value": compact_text(excess, "MWh") if excess is not None else None}
-    share = excess / pv
-    return {
-        **check,
-        "value": f"{share:.1%} of PV generation",
-        "status": "warn" if share > CURTAILMENT_WARNING else "info",
-        "detail": compact_text(excess, "MWh"),
-    }
+# ---------- Plant sizing ----------
 
 
 def battery_duration(data: pd.DataFrame, power: float | None, points: int = 201) -> pd.DataFrame:
@@ -530,7 +612,3 @@ def time_window(data: pd.DataFrame, start, days: int = DETAIL_DAYS) -> pd.DataFr
 def _negligible(value: float, reference: float) -> float:
     """``value``, or 0 when it is a rounding residual (< 0.01% of ``reference``)."""
     return value if value > 1e-4 * max(reference, 1.0) else 0.0
-
-
-def _abs_total(data: pd.DataFrame, variable: str) -> float:
-    return float(data[variable].abs().sum()) if variable in data else 0.0

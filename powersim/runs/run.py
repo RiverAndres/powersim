@@ -14,10 +14,14 @@ import pandas as pd
 from ._series import plant_cycles
 from .serialize import market_inputs, system_inputs
 
-SCHEMA_VERSION = 5  # 2: P_excess_forced / _voluntary; 3: solver options, build time, gap;
+# 2: P_excess_forced / _voluntary; 3: solver options, build time, gap;
 # 4: cycles_<battery> time series, equivalent_cycles from the cell energy (as the model)
 # 5: PV inputs nominal_power, tracker (None / single_N_S / dual), source, typical_year,
 #    equivalent_hours; no tilt / azimuth / losses
+# 6: P_clipping time series (PV lost at the inverter limit) and KPI clipping_energy_MWh
+# 7: energy flows P_flow_pv_battery / _pv_grid / _grid_battery (_series.energy_flows, from the
+#    netted series, at the internal node) replace P/E_system_sell_* and P/E_storage_charge_*
+SCHEMA_VERSION = 7
 DEFAULT_RUNS_DIR = "runs"
 
 MANIFEST_FILE = "manifest.json"
@@ -73,7 +77,7 @@ class SimulationRun:
         """Build a run from a :class:`SimulationResult` (see ``SimulationResult.to_run``)."""
         wide = result.operation_timeseries.copy()
         wide.index.name = "time"
-        dt = result.operation_system["dt"]
+        dt = result.dt
 
         created_at = datetime.now(UTC)
         manifest = {
@@ -250,6 +254,7 @@ def _compute_kpis(wide: pd.DataFrame, dt: pd.Series, result) -> dict:
         "energy_discharged_MWh": discharged,
         "equivalent_cycles": float(cycles.sum()) if battery_capacity else None,
         "excess_energy_MWh": energy("P_excess"),
+        "clipping_energy_MWh": energy("P_clipping"),
     }
 
 

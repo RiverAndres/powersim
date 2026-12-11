@@ -136,6 +136,12 @@ def test_pvgis_production_is_limited_by_the_nominal_power(pvgis):
         warnings.simplefilter("error")  # the inverter limit is expected: no warning
         pv.get_production()
     assert pv.production["power"].max() == pytest.approx(1.0)
+    # What the inverter clips is kept: power + clipping = production before the limit.
+    unlimited = Photovoltaic(peak_power=2, latitude=40, longitude=-3).get_production()
+    assert unlimited.production["clipping"].eq(0).all()
+    total = pv.production["power"] + pv.production["clipping"]
+    np.testing.assert_allclose(total, unlimited.production["power"])
+    assert pv.production["clipping"].max() > 0 and pv.production["clipping"].min() >= 0
 
 
 def test_equivalent_hours_count_a_365_day_year(pvgis):
@@ -322,6 +328,7 @@ def test_profile_is_clipped_at_the_nominal_power_without_changing_the_user_data(
         pv = Photovoltaic.from_profile(power, peak_power=6, nominal_power=5)
 
     assert pv.production["power"].tolist() == [1.0, 5.0, 2.0]
+    assert pv.production["clipping"].tolist() == [0.0, 1.0, 0.0]
     pd.testing.assert_frame_equal(power, original)
 
 
@@ -335,6 +342,22 @@ def test_alignment_lays_the_production_on_the_model_index():
 
     assert pv.production.index.equals(index)
     assert pv.production["power"].tolist() == [10.0] * 4 + [11.0] * 4
+    assert pv.production["clipping"].tolist() == [0.0] * 8
+
+
+def test_clipping_is_laid_on_the_model_index_with_the_power():
+    """Typical year (hour of the day as MW) through a 10 MW inverter: from 11:00 the clipped
+    MW are laid with the power, by calendar date and time."""
+    year = hourly_year(2023)
+    profile = pd.Series(year.hour.astype(float), index=year)
+    with pytest.warns(UserWarning, match="clipped"):
+        pv = Photovoltaic.from_profile(profile, peak_power=30, nominal_power=10)
+
+    laid = pv.production_on(utc_hours("2025-05-05 10:00", 3))
+
+    assert laid.columns.tolist() == ["power", "clipping"]
+    assert laid["power"].tolist() == [10.0, 10.0, 10.0]
+    assert laid["clipping"].tolist() == [0.0, 1.0, 2.0]
 
 
 def test_production_on_needs_a_production():

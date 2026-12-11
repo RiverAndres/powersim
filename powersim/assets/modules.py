@@ -281,7 +281,9 @@ class Photovoltaic(Module):
         parameters).
     :raises ValueError: If a power is not positive, a coordinate is out of range, only one of
         latitude / longitude is given or the tracker is unknown.
-    :ivar production: DataFrame with a ``power`` column (MW), indexed in UTC (``None`` until set).
+    :ivar production: DataFrame indexed in UTC (``None`` until set) with the columns ``power``
+        (MW, AC output, at most ``nominal_power``) and ``clipping`` (MW lost because the
+        production before the inverter limit was above ``nominal_power``, >= 0).
     :ivar source: ``"pvgis"`` or ``"profile"`` (``None`` until set).
     :ivar typical_year: ``True`` if the production is a whole year, repeated in every simulated
         year (``None`` until set).
@@ -411,8 +413,10 @@ Photovoltaic(name={self.name}, peak_power={self.peak_power}, nominal_power={self
                 f"clipped ({energy:.3f} MWh).",
                 stacklevel=3,
             )
-        power = power.clip(lower=0, upper=self.nominal_power)
-        self.production = power.to_frame("power")
+        power = power.clip(lower=0)
+        clipped = power.clip(upper=self.nominal_power)
+        self.production = pd.DataFrame({"power": clipped, "clipping": power - clipped})
+        power = clipped
         self.typical_year = is_full_year(power)
         self.equivalent_hours = None
         if self.typical_year:
@@ -430,7 +434,7 @@ Photovoltaic(name={self.name}, peak_power={self.peak_power}, nominal_power={self
         index. Each value holds until the next one (an hourly value fills its four quarter-hours).
 
         :param index: Time-zone aware index of the model periods.
-        :returns: DataFrame with a ``power`` column (MW) on ``index``.
+        :returns: DataFrame with the ``power`` and ``clipping`` columns (MW) on ``index``.
         :raises ValueError: If the production is not set, the index has no time zone, or a profile
             shorter than a year does not cover the index.
         """
@@ -441,11 +445,15 @@ Photovoltaic(name={self.name}, peak_power={self.peak_power}, nominal_power={self
             )
         if index.tz is None:
             raise ValueError("The model index must be time-zone aware.")
-        power = self.production["power"]
+        production = self.production
+        if "clipping" not in production:  # production set by hand, without the clipping
+            production = production.assign(clipping=0.0)
+        production = production[["power", "clipping"]]
+        power = production["power"]
         step = profile_step(power)
         times = index.tz_convert("UTC")
         if is_full_year(power):
-            values = _lay_typical_year(power, times.floor(step))
+            values = _lay_typical_year(production, times.floor(step))
         else:
             first, end = power.index[0], power.index[-1] + step
             if len(times) and (times.min() < first or times.max() >= end):
@@ -454,8 +462,8 @@ Photovoltaic(name={self.name}, peak_power={self.peak_power}, nominal_power={self
                     f"simulation runs from {times.min()} to {times.max()} UTC. A profile shorter "
                     "than a year must cover the simulated period."
                 )
-            values = power.reindex(times, method="ffill").to_numpy()
-        return pd.DataFrame({"power": values}, index=index)
+            values = production.reindex(times, method="ffill").to_numpy()
+        return pd.DataFrame(values, index=index, columns=["power", "clipping"])
 
 
 def _calendar_keys(times: pd.DatetimeIndex, month=None, day=None) -> np.ndarray:
@@ -464,12 +472,13 @@ def _calendar_keys(times: pd.DatetimeIndex, month=None, day=None) -> np.ndarray:
     return month * 1_000_000 + day * 10_000 + times.hour * 100 + times.minute
 
 
-def _lay_typical_year(power: pd.Series, times: pd.DatetimeIndex) -> np.ndarray:
-    """Values of the typical year ``power`` at ``times`` (UTC, on its step) by calendar date
-    and time; 29 February takes 28 February when the typical year has none."""
-    table = pd.Series(power.to_numpy(), index=_calendar_keys(power.index))
+def _lay_typical_year(year: pd.DataFrame, times: pd.DatetimeIndex) -> np.ndarray:
+    """Values of the typical year ``year`` (one row per instant) at ``times`` (UTC, on its
+    step) by calendar date and time; 29 February takes 28 February when the typical year has
+    none."""
+    table = pd.DataFrame(year.to_numpy(), index=_calendar_keys(year.index))
     day = np.asarray(times.day)
-    if not ((power.index.month == 2) & (power.index.day == 29)).any():
+    if not ((year.index.month == 2) & (year.index.day == 29)).any():
         day = np.where((times.month == 2) & (day == 29), 28, day)
     return table.reindex(_calendar_keys(times, day=day)).to_numpy()
 
@@ -706,11 +715,15 @@ def _check_battery(
         )
 
 
+MAX_BATTERIES = 1  # batteries per system supported (user, 2026-12-11, version 0.2.0)
+
+
 class System:
     """
     The plant: its modules and their connection to the grid.
 
-    Every module connects to one internal node, linked to the grid through the meter. The
+    Every module connects to one internal node, linked to the grid through the meter (at most
+    ``MAX_BATTERIES`` battery, any number of PV plants). The
     markets trade what the meter reads, so ``capacity_sell`` / ``capacity_buy`` limit the power
     at the meter. ``efficiency`` (transformer, cables) lies between the meter and the modules,
     both ways: the meter reads ``efficiency x`` what leaves the modules, and the modules receive
@@ -787,9 +800,18 @@ Modules=[{batteries_repr}, {generators_repr}]\
 
         :param module: The ``Battery`` or ``Photovoltaic`` to add.
         :returns: The system itself, so calls can be chained.
+        Only one ``Battery`` per system for now (user, 2026-12-11, version 0.2.0).
+
         :raises TypeError: If ``module`` is neither a ``Battery`` nor a ``Photovoltaic``.
-        :raises ValueError: If the system already has a module with the same name.
+        :raises ValueError: If the system already has a battery and ``module`` is another one,
+            or if it already has a module with the same name.
         """
+        if isinstance(module, Battery) and len(self.batteries) >= MAX_BATTERIES:
+            raise ValueError(
+                f"The system already has a battery ({self.batteries[0].name!r}): this version of "
+                f"powersim supports only {MAX_BATTERIES} battery per system. To study a larger "
+                "storage, use one battery with the total capacity and power."
+            )
         names = [m.name for m in self.batteries + self.generators]
         if getattr(module, "name", None) in names:
             raise ValueError(

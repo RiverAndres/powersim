@@ -291,9 +291,8 @@ def test_sizing_battery_grid_and_band():
 def test_sizing_pv():
     data = pd.DataFrame(
         {
-            "P_generation": [0.0, 1.5, 2.0, 0.5],
+            "P_generation": [0.0, 1.0, 2.0, 0.5],  # balanced: PV used = export (no charge)
             "P_excess": [0.0, 0.0, 0.5, 0.0],
-            "P_system_sell_generation": [0.0, 1.0, 1.0, 0.5],
             "P_system_export": [0.0, 1.0, 1.0, 0.5],
             "p_DayAhead": [10.0, -5.0, 20.0, 0.0],
             "E_sell_DayAhead": 0.0,
@@ -308,8 +307,8 @@ def test_sizing_pv():
         "generators": [{"peak_power": 2.0}],
     }
     k = ind.sizing(inputs, data).kpis
-    assert k["pv_energy_mwh"] == 4.0 and k["dc_ac_ratio"] == 2.0
-    assert k["pv_above_connection_mwh"] == 1.5  # 0.5 + 1.0 MWh above 1 MW
+    assert k["pv_energy_mwh"] == 3.5 and k["dc_ac_ratio"] == 2.0
+    assert k["pv_above_connection_mwh"] == 1.0  # 1.0 MWh above 1 MW in hour 2
     assert k["curtailed_mwh"] == 0.5 and k["curtailed_value"] == 10.0
     # Battery full in hours 1-3: sold at ≤ 0 in hours 1 (1 MWh) and 3 (0.5) + curtailed 0.5.
     assert k["pv_spilled_battery_full_mwh"] == 2.0

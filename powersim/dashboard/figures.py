@@ -15,8 +15,9 @@ sensible decimals. Aggregated charts (bars) also scale their value axis to a rea
 """
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -73,15 +74,21 @@ def line_figure(
     x_title: str | None = None,
     dashed: Iterable[str] = (),
     reference_lines: Iterable[float] = (),
+    step: bool = False,
 ) -> go.Figure:
     """One line per column of ``frame``. ``labels`` renames series (raw name kept in hover);
     columns in ``dashed`` are drawn dashed (e.g. a reference line). ``reference_lines`` adds
     dotted horizontal lines at those y values (e.g. limits), in the y units of ``frame``. With
-    ``unit="%"`` values are fractions shown as percentages (axis and hover)."""
+    ``unit="%"`` values are fractions shown as percentages (axis and hover). ``step=True``
+    draws each value as constant over its period (see ``step_frame``)."""
     fig = go.Figure()
     dashed = set(dashed)
+    if step:
+        frame = step_frame(frame)
     for column in frame.columns:
         line = {"color": _pick(colors, column), "width": width}
+        if step:
+            line["shape"] = "hv"
         if column in dashed:
             line |= {"dash": "dash", "width": 1}
         fig.add_trace(
@@ -112,6 +119,7 @@ def area_figure(
     line_columns: Iterable[str] = (),
     labels: dict[str, str] | None = None,
     unit: str = "",
+    step: bool = False,
 ) -> go.Figure:
     """One filled area per column of ``frame``.
 
@@ -119,29 +127,56 @@ def area_figure(
     series that are never positive stack downwards in their own group, so mixed signs stack
     correctly. Columns in ``line_columns`` are drawn as dashed lines instead (no fill, not
     stacked), e.g. limits or offered bands that would hide the other series. ``labels``
-    renames series (raw name kept in hover).
+    renames series (raw name kept in hover). ``step=True`` draws each value as constant over
+    its period, so the areas are bounded by horizontal and vertical lines only (see
+    ``step_frame``).
     """
     fig = go.Figure()
     line_columns = set(line_columns)
+    shape = {"shape": "hv"} if step else {}
+    if step:
+        frame = step_frame(frame)
+    fill_width = 0.5
     for column in frame.columns:
         series = frame[column]
+        color = _pick(colors, column)
         if column in line_columns:
-            style = {"line": {"color": _pick(colors, column), "width": 1.5, "dash": "dash"}}
+            style = {"line": {"color": color, "width": 1.5, "dash": "dash"} | shape}
         elif stacked:
             group = "negative" if (series <= 0).all() else "positive"
-            style = {"line": {"color": _pick(colors, column), "width": 0.5}, "stackgroup": group}
+            style = {
+                "line": {"color": color, "width": fill_width} | shape,
+                "stackgroup": group,
+            }
         else:
-            style = {"line": {"color": _pick(colors, column), "width": 0.5}, "fill": "tozeroy"}
+            style = {
+                "line": {"color": color, "width": fill_width} | shape,
+                "fill": "tozeroy",
+            }
+        naming = _naming(column, labels, unit)
         fig.add_trace(
             go.Scatter(
                 x=series.index,
-                y=series.to_numpy(),
+                y=series.to_numpy(dtype=float),
                 mode="lines",
+                legendgroup=column,
                 **style,
-                **_naming(column, labels, unit),
+                **naming,
             )
         )
     return _finish(fig, y_title, height)
+
+
+def step_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    """``frame`` ready to be drawn as steps (``line.shape="hv"``): each row holds from its
+    time until the next one, so a copy of the last row is appended one period later (the
+    most common step of the index) and the last period gets its full width. Frames with fewer
+    than two rows or without a time index are returned unchanged."""
+    if len(frame) < 2 or not isinstance(frame.index, pd.DatetimeIndex):
+        return frame
+    period = pd.Series(frame.index[1:] - frame.index[:-1]).mode().iloc[0]
+    last = frame.iloc[[-1]].set_axis([frame.index[-1] + period])
+    return pd.concat([frame, last])
 
 
 def stacked_bar_figure(
@@ -400,11 +435,15 @@ def histogram_figure(
     highlight_above: float | None = None,
     highlight_color: str = "#ffa94d",
     height: int = 400,
+    right_closed: bool = False,
 ) -> go.Figure:
     """Histogram of ``values`` (count per bin), with an optional vertical marker line.
 
-    ``highlight_above`` draws the values above it in ``highlight_color`` (same bins, stacked).
-    The hover reads "<bin range>: <count> <y_title>".
+    ``highlight_above`` draws the values above it in ``highlight_color`` (same bins, stacked);
+    values within a relative 1e-9 of it (float noise, e.g. 2.0000000000000013 for a limit of 2)
+    are not above. ``right_closed=True`` makes the bins (a, b] instead of [a, b), so a value
+    exactly on a bin edge such as a limit marker is counted in the bin left of it. The hover
+    reads "<bin range>: <count> <y_title>".
     """
     if not bin_size and len(values):
         # Explicit "nice" bins (about 30), so the count axis can use integer ticks.
@@ -412,10 +451,15 @@ def histogram_figure(
         start = math.floor(float(values.min()) / bin_size) * bin_size
     else:
         start = 0.0
+    if right_closed and bin_size:
+        # Plotly bins are [a, b): moving every edge up by a hair makes them (a, b] in effect.
+        start += bin_size * 1e-6
+        if len(values) and float(values.min()) < start:
+            start -= bin_size
     bins = {"start": start, "size": bin_size} if bin_size else None
     above = pd.Series(False, index=values.index)
     if highlight_above is not None:
-        above = values > highlight_above
+        above = values > highlight_above + 1e-9 * max(1.0, abs(highlight_above))
     count = f" {y_title.lower()}" if y_title else ""
     fig = go.Figure()
     for selected, bar_color in ((~above, color or _TEXT), (above, highlight_color)):
@@ -584,11 +628,18 @@ def heatmap_figure(
     height: int = 400,
     colorbar_format: str | None = None,
     x_format: str | None = None,
+    x_edges: Sequence | None = None,
+    column_labels: Sequence[str] | None = None,
+    x_ticks: tuple[Sequence, Sequence[str]] | None = None,
 ) -> go.Figure:
     """Heatmap of ``grid``: columns on x, index on y. An empty grid gives an empty figure.
 
     ``colorbar_format`` (d3, e.g. ".0%") formats the colorbar ticks; ``x_format`` the x
     ticks when the columns are periods (dates), as in ``stacked_bar_figure``.
+    ``x_edges`` (one more than the columns) draws each column between its boundaries, so
+    columns of different lengths (half-months) keep their true width; ``column_labels`` (one
+    per column) are available to the hover as ``%{customdata}``; ``x_ticks`` = (positions,
+    labels) replaces the period ticks, thinned as them.
     """
     fig = go.Figure()
     if not grid.empty:
@@ -597,21 +648,36 @@ def heatmap_figure(
             colorbar["title"] = {"text": colorbar_title, "font": {"size": 12}}
         if colorbar_format:
             colorbar["tickformat"] = colorbar_format
+        customdata = (
+            np.tile(np.asarray(column_labels, dtype=object), (len(grid.index), 1))
+            if column_labels is not None
+            else None
+        )
         fig.add_trace(
             go.Heatmap(
-                x=grid.columns,
+                x=list(x_edges) if x_edges is not None else grid.columns,
                 y=grid.index,
                 z=grid.to_numpy(dtype="float32"),  # half the payload; enough to display
                 zmin=zmin,
                 zmax=zmax,
                 colorscale=colorscale,
                 colorbar=colorbar,
+                customdata=customdata,
                 hovertemplate=hovertemplate,
             )
         )
     if y_dtick is not None:
         fig.update_yaxes(dtick=y_dtick)
-    if x_format and not grid.empty:
+    if x_ticks is not None and not grid.empty:
+        positions, labels = x_ticks
+        step = _tick_step(len(positions))
+        fig.update_xaxes(
+            tickmode="array",
+            tickvals=list(positions)[::step],
+            ticktext=list(labels)[::step],
+            tickangle=0,
+        )
+    elif x_format and not grid.empty:
         _period_ticks(fig, pd.DatetimeIndex(grid.columns), x_format)
     fig = _finish(fig, y_title, height)
     fig.update_layout(hovermode="closest")
@@ -654,6 +720,92 @@ def rows_figure(
         for row in others:
             fig.update_yaxes(matches=anchor, row=row, col=1)
     return apply_theme(fig, height=height)
+
+
+def nice_bound(value: float) -> float:
+    """Smallest "nice" number (1, 2, 2.5 or 5 x 10^k) that is >= ``value`` (> 0), e.g. an
+    axis bound whose half is also a readable tick (5 -> ticks at 2.5 and 5)."""
+    if value <= 0:
+        return 1.0
+    magnitude = 10 ** math.floor(math.log10(value))
+    for factor in (1, 2, 2.5, 5, 10):
+        if factor * magnitude >= value - 1e-12:
+            return factor * magnitude
+    return 10 * magnitude
+
+
+def add_right_axis(
+    fig: go.Figure,
+    row: int,
+    frame: pd.DataFrame,
+    *,
+    left_ticks: list[float],
+    right_ticks: list[float],
+    title: str | None = None,
+    colors: dict[str, str] | None = None,
+    labels: dict[str, str] | None = None,
+    unit: str = "",
+    padding: float = 0.04,
+) -> go.Figure:
+    """Lines of ``frame`` on a y axis at the right of ``row`` (from 1) of a ``rows_figure``.
+
+    The two axes are aligned tick by tick: ``left_ticks[i]`` and ``right_ticks[i]`` sit at the
+    same height (same length, increasing; the first and last are the axis ends, plus
+    ``padding`` of the span on each side). The left axis of the row (and the rows matched to
+    it) gets exactly those ticks. With ``unit="%"`` the right values are fractions shown as
+    percentages.
+    """
+    left = "y" if row == 1 else f"y{row}"
+    x_axis = "x" if row == 1 else f"x{row}"
+    number = sum(1 for key in fig.layout.to_plotly_json() if key.startswith("yaxis")) + 1
+    while f"yaxis{number}" in fig.layout.to_plotly_json():
+        number += 1
+
+    def padded(ticks):
+        span = ticks[-1] - ticks[0]
+        return [ticks[0] - padding * span, ticks[-1] + padding * span]
+
+    fig.update_layout(
+        {
+            f"yaxis{'' if row == 1 else row}": {
+                "range": padded(left_ticks),
+                "tickmode": "array",
+                "tickvals": left_ticks,
+                "autorange": False,
+            },
+            f"yaxis{number}": {
+                "overlaying": left,
+                "anchor": x_axis,
+                "side": "right",
+                "range": padded(right_ticks),
+                "tickmode": "array",
+                "tickvals": right_ticks,
+                "tickformat": ".0%" if unit == "%" else None,
+                "showgrid": False,
+                "zeroline": False,
+                "automargin": True,
+                "tickfont": {"size": 11},
+                "title": {"text": title, "font": {"size": 12}} if title else None,
+            },
+        }
+    )
+    # Rows matched to this one share its range: give them the same ticks.
+    for key, axis in fig.layout.to_plotly_json().items():
+        if key.startswith("yaxis") and axis.get("matches") == left:
+            fig.update_layout({key: {"tickmode": "array", "tickvals": left_ticks}})
+    for column in frame.columns:
+        fig.add_trace(
+            go.Scatter(
+                x=frame.index,
+                y=frame[column],
+                mode="lines",
+                line={"color": _pick(colors, column), "width": 1.5},
+                yaxis=f"y{number}",
+                xaxis=x_axis,
+                **_naming(column, labels, unit),
+            )
+        )
+    return fig
 
 
 def message_figure(text: str, height: int) -> go.Figure:

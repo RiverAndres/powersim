@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "powersim"
-version = "0.1.0"
+dynamic = ["version"]  # from powersim.__version__ (powersim/__init__.py)
 description = "Library to study energy assets in electricity markets, applying different strategies and algorithms."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -21,8 +21,6 @@ dependencies = [
   "highspy>=1.13",
   "pvlib>=0.13",
   "scipy>=1.14",
-  "matplotlib>=3.9",
-  "openpyxl>=3.1",
   "pyarrow>=15.0",
 ]
 
@@ -42,6 +40,9 @@ powersim-post-solve = "powersim.runs.post_solve:main"
 
 [project.urls]
 Repository = "https://github.com/RiverAndres/powersim"
+
+[tool.setuptools.dynamic]
+version = { attr = "powersim.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["."]

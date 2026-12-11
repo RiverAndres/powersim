@@ -156,9 +156,18 @@ def test_malformed_rsoc_is_rejected(rsoc):
 
 
 def test_add_module_rejects_a_repeated_name():
-    """Two identical batteries get the same default name: the model would fail later."""
-    system = System(capacity_buy=1, capacity_sell=1, efficiency=1).add_module(battery())
+    """Two modules with the same name: the model would fail later."""
+    system = System(capacity_buy=1, capacity_sell=1, efficiency=1).add_module(battery(name="a"))
+    pv = {"peak_power": 6, "latitude": 41, "longitude": -0.5}
     with pytest.raises(ValueError, match="already has a module named"):
-        system.add_module(battery())
-    system.add_module(battery(name="second"))
-    assert len(system.batteries) == 2
+        system.add_module(Photovoltaic(**pv, name="a"))
+    system.add_module(Photovoltaic(**pv, name="b"))
+    assert len(system.generators) == 1
+
+
+def test_add_module_rejects_a_second_battery():
+    """Only one battery per system in version 0.2.0 (user, 2026-12-11)."""
+    system = System(capacity_buy=1, capacity_sell=1, efficiency=1).add_module(battery())
+    with pytest.raises(ValueError, match="supports only 1 battery per system"):
+        system.add_module(battery(name="second"))
+    assert len(system.batteries) == 1

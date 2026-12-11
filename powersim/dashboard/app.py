@@ -1,6 +1,7 @@
 """Local Dash app to browse saved runs.
 
-Layout: a header (title and a free information text); a left panel to pick a tab (tool); a main
+Layout: a header (title and a free information text); a left panel to pick a tab (tool), with
+a free "about" text at its bottom (``ABOUT``, Markdown); a main
 area with the selected run's status and the active tab; and a right panel to pick the run, shared
 by all tabs. Tabs live in ``tabs/``; styles in ``assets/style.css`` (served by Dash).
 
@@ -21,6 +22,7 @@ except ImportError as error:  # pragma: no cover - depends on the installed extr
         "The dashboard needs the 'dashboard' extra: pip install \"powersim[dashboard]\""
     ) from error
 
+from .. import __version__
 from ..runs import SimulationRun, list_runs
 from .components import badge, format_dt, load_run, option_card, side_panel
 from .tabs import TABS
@@ -30,11 +32,23 @@ DEFAULT_INFO = (
     "Simulations of energy assets operating in electricity markets. "
     "Pick a tool on the left and a saved run on the right."
 )
+# Text at the bottom of the left panel (Markdown: **bold**, [links](https://...), line breaks
+# with a blank line). Overridden by ``create_app(about=...)`` / ``powersim-dashboard --about``.
+# The version comes from ``powersim.__version__``; the license is the one in ``LICENSE``.
+LICENSE_NAME = "MIT License"
+ABOUT = f"""
+Developed by **Andrés Rivera Fortea**
+
+[github.com/RiverAndres](https://github.com/RiverAndres)
+
+powersim {__version__} · {LICENSE_NAME}
+"""
 RUN_INPUT = Input("run-selector", "value")
 
 
-def create_app(runs_dir: str | Path = "runs", info: str = DEFAULT_INFO) -> Dash:
-    """Dash app over the runs saved in ``runs_dir``; ``info`` is the text shown in the header."""
+def create_app(runs_dir: str | Path = "runs", info: str = DEFAULT_INFO, about: str = ABOUT) -> Dash:
+    """Dash app over the runs saved in ``runs_dir``; ``info`` is the text shown in the header,
+    ``about`` (Markdown) the one at the bottom of the left panel."""
     runs_dir = Path(runs_dir)
     app = Dash(__name__, title="powersim · runs")
 
@@ -47,7 +61,7 @@ def create_app(runs_dir: str | Path = "runs", info: str = DEFAULT_INFO) -> Dash:
             html.Div(
                 className="shell",
                 children=[
-                    _tabs_sidebar(),
+                    _tabs_sidebar(about),
                     html.Main(
                         className="main",
                         children=[
@@ -125,12 +139,19 @@ def _header(info: str):
     )
 
 
-def _tabs_sidebar():
+def _tabs_sidebar(about: str = ABOUT):
     options = [{"label": option_card(tab.label, tab.description), "value": tab.id} for tab in TABS]
     selector = dcc.RadioItems(
         id="tab-selector", options=options, value=TABS[0].id, className="option-list"
     )
-    return side_panel("Tools", [selector], class_name="sidebar-left")
+    content = [selector]
+    if about and about.strip():
+        content.append(
+            dcc.Markdown(
+                about.strip(), id="sidebar-about", className="sidebar-about", link_target="_blank"
+            )
+        )
+    return side_panel("Tools", content, class_name="sidebar-left")
 
 
 def _runs_sidebar(runs_dir: Path):
@@ -172,12 +193,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Browse saved powersim runs in a local dashboard.")
     parser.add_argument("--runs", default="runs", help="folder with the saved runs (default: runs)")
     parser.add_argument("--info", default=DEFAULT_INFO, help="information text for the header")
+    parser.add_argument(
+        "--about", default=ABOUT, help="Markdown text at the bottom of the left panel"
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8050)
     parser.add_argument("--debug", action="store_true", help="Dash debug mode (auto-reload)")
     args = parser.parse_args()
 
-    create_app(args.runs, info=args.info).run(host=args.host, port=args.port, debug=args.debug)
+    create_app(args.runs, info=args.info, about=args.about).run(
+        host=args.host, port=args.port, debug=args.debug
+    )
 
 
 if __name__ == "__main__":

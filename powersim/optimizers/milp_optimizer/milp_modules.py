@@ -71,9 +71,11 @@ class Milp_Photovoltaic(Photovoltaic):
         return getattr(model, f"P_gen_{self.name}")[t]
 
     def results(self, model: pyo.ConcreteModel) -> pd.DataFrame:
-        """``P_gen``: available production; ``P_curtail``: the part left unused (MW)."""
-        df = self.production.copy()
-        df = df.rename(columns={"power": "P_gen"})
+        """``P_gen``: available production; ``P_curtail``: the part left unused; ``P_clipping``:
+        production lost before, at the inverter limit (an input, not a decision) (MW)."""
+        df = pd.DataFrame(index=self.production.index)
+        df["P_gen"] = self.production["power"]
+        df["P_clipping"] = self.production["clipping"] if "clipping" in self.production else 0.0
         curtail = getattr(model, f"P_curtail_{self.name}")
         df["P_curtail"] = [pyo.value(curtail[t]) for t in df.index]
 
@@ -345,9 +347,6 @@ class Milp_Battery(Battery):
 
         df = pd.DataFrame(records).set_index("time").sort_index()
 
-        # Energías útiles
-        df["E_charge"] = df["P_charge"] * df["dt"]
-        df["E_discharge"] = df["P_discharge"] * df["dt"]
         # From the gross charge and discharge (the results net them afterwards).
         df["cycles"] = self.equivalent_cycles(df["P_charge"], df["P_discharge"], df["dt"])
 

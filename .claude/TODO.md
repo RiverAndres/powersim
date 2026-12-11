@@ -15,7 +15,8 @@ It would have two moments:
 
 Like the optimizer, it works on the converted copies, so **the user's objects are never
 modified**. Every adjustment or rejection is reported (log / list stored in the run), never
-silent, so the dashboard (Developer tab) can show what presetup changed.
+silent, so it can be shown what presetup changed (the Developer tab meant for it was
+removed on 2026-12-11).
 
 **Status (2026-11-13).** Reusable functions in `powersim/optimizers/presetup.py`, composed by
 `PerfectOptimizer._presetup()` at the start of `solve()` (a second stage on the built model is
@@ -147,6 +148,26 @@ cycle limits no longer add mode binaries (see `CLAUDE.md`, "Cycles").
 **Dashboard side done (2026-11-19):** runs store `cycles_<battery>` (schema 4) and the KPI,
 the `sizing` indicators (task version 7) and the dashboard daily cycles / limit check all use
 `runs._series.plant_cycles`, the model definition.
+
+**Histogram fixed (2026-12-02):** no day exceeds the limit in the 2025 run (UTC days, 145 days
+at exactly 2.0); the days at the limit only looked above it because of [a, b) bins and float
+noise (2.0000000000000013). Bins are now (a, b] with a tolerance.
+
+### Simultaneous import and export at the meter (found 2026-12-02, not fixed)
+
+Found while closing the dashboard Energy list balance on the 2025 run
+`bess-pv6-5-ns-daid123-2mw-afrr-3h-mfrr-2` (efficiency 0.98, 5 MW both ways): in 3,700
+quarter-hours (low prices, e.g. 0.65 €/MWh) the modules send up to 0.2 MW more than the meter
+reads, 127 MWh over the year. That matches `P_export` and `P_import` > 0 in the same period:
+importing and exporting 5 MW at once burns ~0.2 MW in `System.efficiency` (both ways). The run
+only stores the netted meter (`P_system_export` / `_import` from `P_export - P_import`), so
+the circulation is invisible there; the dashboard counts it in "System losses" (PV-side
+residual of the Sankey). Physically one meter reads one net flow. Same family as the
+simultaneous buy and sell inside one market (postponed) and the intended simultaneous charge
+and discharge: a free way to dump energy (or to buy in one market and sell in another).
+Options when the optimizers are reviewed: an import / export exclusivity binary, or
+efficiency applied to the net flow; or at least a check (needs the run to store
+`P_export` / `P_import` before netting; the Developer tab was removed on 2026-12-11).
 
 ## Domain: `Photovoltaic` class (user, 2026-11-19) — done 2026-11-20
 

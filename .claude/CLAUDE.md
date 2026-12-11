@@ -9,6 +9,9 @@ Spanish: reply in Spanish. Code, identifiers and docstrings are in English.
 - Windows + PowerShell. Always use the venv: `.venv\Scripts\python.exe`
 - Python >= 3.12 (required by `esios_request`).
 - Install: `.venv\Scripts\python.exe -m pip install -e ".[dev,dashboard]"`
+- Version: only in `powersim/__init__.py` (`__version__`, user 2026-12-11: `0.2.0`, bumped as
+  the project advances); `pyproject.toml` reads it (`dynamic`) and the dashboard shows it.
+  After a bump, reinstall (`pip install -e . --no-deps`) so the runs store the new version.
 - Tests: `.venv\Scripts\python.exe -m pytest`
 - Lint/format: `.venv\Scripts\python.exe -m ruff check .` / `... -m ruff format .`
 - Default solver: HiGHS (`highspy`), no external installation needed.
@@ -50,8 +53,16 @@ Strict separation between **what is studied** (domain) and **how it is optimized
     on purpose.
   - `powersim/optimizers/milp_optimizer/`: `PerfectOptimizer` (`milp_model.py`), market `Milp_*`
     classes (`milp_markets.py`) and module classes (`milp_modules.py`, with `Milp_System.module_map`).
-- Results: `powersim/visualization/results.py` (`SimulationResult`: plots and Excel export;
-  `to_run()`). Colors shared with the dashboard live in `powersim/visualization/styles.py`.
+- Results: `powersim/visualization/results.py` (`SimulationResult`: the operation time series
+  of a solved model and `to_run()`; plotting and Excel export were removed by the user on
+  2026-12-11, the dashboard reads saved runs). Energy flows (user, 2026-12-11, equations
+  derived with the user): `runs._series.energy_flows`, from the netted series only (markets
+  are not netted), at the plant's internal node: G = P_generation − P_excess, P_bat = discharge
+  + charge (charge < 0), P_grid = G + P_bat (balance of the internal node);
+  P_pv→grid = min(max(P_grid, 0), G), P_pv→bat = G − P_pv→grid, P_grid→bat = max(P_pv→grid −
+  P_grid, 0). Stored as `P_flow_pv_battery` / `_pv_grid` /
+  `_grid_battery` (positive MW, `SCHEMA_VERSION` 7); `run_flows` computes them for older runs. Series colors live in
+  `powersim/visualization/styles.py`.
 - Runs: `powersim/runs/` (`SimulationRun`, `list_runs`). A run is the standardized,
   optimizer-independent export of one simulation, saved as a folder in `runs/` (git-ignored):
   JSON (manifest, inputs, solver, kpis) + Parquet in long format (timeseries, market_data).
@@ -71,8 +82,9 @@ Strict separation between **what is studied** (domain) and **how it is optimized
   layout description, right side panel, decisions); the header, left panel and shared style are
   in `.claude/dashboard/app.md`. Read them before changing the dashboard and keep them updated. New views are
   tried in the **Sandbox** tab first and moved to their tab only when the user approves them.
-  Checks that validate the simulation/optimizer (balance, model limits) go to the **Developer**
-  tab (user-only, for debugging), never to the analysis tabs.
+  Checks that validate the simulation/optimizer (balance, model limits) never go to the
+  analysis tabs; they belong in tests (the Developer tab that showed them was removed by the
+  user on 2026-12-11).
 - `powersim/utils/cache.py`: disk cache (`%TEMP%/powersim_cache`) for the PVGIS downloads of
   `Photovoltaic` (`pvgis_instants`, the raw PVGIS instants, keyed only on latitude, longitude and tracker). ESIOS data is cached by `esios_request` itself (`use_cache`), not here.
 
@@ -214,7 +226,15 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   efficiency): what does not fit through the connection, a sizing matter; and
   `P_excess_voluntary` = the rest (negative prices, backing a downward band...). E.g. 20 MW
   available, connection 10, all curtailed: 10 forced + 10 voluntary. The forced part ignores the
-  battery on purpose (its free room depends on the model's own decisions).
+  battery on purpose (its free room depends on the model's own decisions). Inverter clipping
+  (user, 2026-11-30) is a third, separate loss: production above `nominal_power`, lost before
+  the model (an input, not a decision): `Photovoltaic.production["clipping"]` -> run series
+  `P_clipping` + KPI `clipping_energy_MWh` (`SCHEMA_VERSION` 6); `P_generation` stays the
+  production after the inverter. In the UI the curtailed PV is called **"Unused PV"** (grid
+  limit / economic), never "curtailment" (user, 2026-12-02): the grid operator's curtailment
+  is not simulated; code names (`P_excess*`, `split_curtailment`) are unchanged.
+- Simultaneous `P_export` and `P_import` in one period are possible today and burn energy in
+  `System.efficiency` (found 2026-12-02, see `.claude/TODO.md`); the run only keeps the net.
 - `Photovoltaic` (user, 2026-11-20): a simple model on purpose (real plants: the user's own
   curve). Two sources: `get_production()` (PVGIS-SARAH3 plane-of-array irradiance of every
   year; PVGIS gives instantaneous values at HH:10 UTC, interpolated linearly at the middle of
@@ -222,7 +242,8 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   hours short and pushed the profile ~20 min late; annual energy unchanged); mean per calendar
   quarter-hour = synthetic P50 year, 0 while the sun is below `MIN_SUN_ELEVATION` = 5 degrees
   (user, 2026-11-23), x `peak_power / 1000` x
-  `PERFORMANCE_FACTOR[tracker]`, clipped at `nominal_power`; fixed plants at the PVGIS optimum
+  `PERFORMANCE_FACTOR[tracker]`, clipped at `nominal_power` (the clipped MW kept in the
+  `clipping` column of `production`, next to `power`); fixed plants at the PVGIS optimum
   tilt facing south) and `Photovoltaic.from_profile()`. Production is always >= 0 (plant
   consumption goes to the future consumption classes, see TODO). User profiles: at most one
   year; naive dates are CET (UTC+1 all year, `PROFILE_TZ`, user 2026-11-25: PVsyst default;
@@ -244,6 +265,10 @@ stores build time, solve time, best bound and gap (`SCHEMA_VERSION` 3; 4 added t
   activation; no volume; the 2025-04-28 blackout). Activation probabilities are clipped to
   [0, 1] (0 without reference).
 - Known bugs are covered by tests marked `xfail(strict=True)`; when fixing one, remove its marker.
+- **One battery per system** (user, 2026-12-11, for version 0.2.0): `System.add_module` raises
+  `ValueError` on a second battery (`MAX_BATTERIES` in `assets/modules.py`). The model and
+  results code still handle several batteries (per-battery variables), but `energy_flows`
+  assumes one (no battery -> battery flow): revisit it when lifting the limit.
 - `.claude/ROADMAP.md` holds the user's work order (dashboard → TODO/esios_request → tests →
   optimizers + price forecasting → UI) and the later SaaS plan: read it when planning work.
   It also holds the **phase 4 design** (estimators, simulation loop with feedbacks, settlement;

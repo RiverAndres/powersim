@@ -1,4 +1,4 @@
-"""Colors shared by the matplotlib plots (SimulationResult) and the Dash dashboard."""
+"""Colors of the series and markets, used by the Dash dashboard."""
 
 import zlib
 
@@ -72,6 +72,8 @@ NODE_COLORS = {
     # connection (the usual curtailment gray), voluntary = curtailed by decision (lighter).
     "curtailment_forced": "#868e96",
     "curtailment_voluntary": "#c1c2c5",
+    # PV lost at the inverter limit (runs of schema 6 or later): a muted PV yellow.
+    "clipping": "#a8892a",
     "losses": "#5c5f66",
 }
 
@@ -89,6 +91,42 @@ _FALLBACK_PALETTE = (
     "teal",
     "slategray",
 )
+
+
+# Hex value of every CSS color name used above (checked by a test), so a color can be turned
+# into RGB without a plotting library.
+CSS_NAMES = {
+    "turquoise": "#40e0d0",
+    "mediumspringgreen": "#00fa9a",
+    "mediumseagreen": "#3cb371",
+    "forestgreen": "#228b22",
+    "lightsalmon": "#ffa07a",
+    "red": "#ff0000",
+    "khaki": "#f0e68c",
+    "gold": "#ffd700",
+    "green": "#008000",
+    "black": "#000000",
+    "steelblue": "#4682b4",
+    "darkorange": "#ff8c00",
+    "purple": "#800080",
+    "saddlebrown": "#8b4513",
+    "hotpink": "#ff69b4",
+    "olive": "#808000",
+    "teal": "#008080",
+    "slategray": "#708090",
+}
+
+
+def to_rgb(color: str) -> tuple[float, float, float] | None:
+    """RGB (0-1 each) of a "#rrggbb" color or of a CSS name in ``CSS_NAMES``; None for any
+    other format."""
+    value = CSS_NAMES.get(color.lower(), color)
+    if not (value.startswith("#") and len(value) == 7):
+        return None
+    try:
+        return tuple(int(value[i : i + 2], 16) / 255 for i in (1, 3, 5))
+    except ValueError:
+        return None
 
 
 def market_color(market: str) -> str:

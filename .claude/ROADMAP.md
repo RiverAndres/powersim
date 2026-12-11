@@ -23,7 +23,8 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
    - Presetup (`PerfectOptimizer._presetup()` + `presetup.py`): always quarter-hourly, datasets
      converted by kind, range = union of datasets, unpublished quarter-hours = 0 (counted in
      the presetup report).
-   - Runs: `SCHEMA_VERSION` 5, indicators task version 8; 2025 batch of 12 cases
+   - Runs: `SCHEMA_VERSION` 6 (6: PV inverter clipping `P_clipping`, 2026-11-30),
+     indicators task version 8; 2025 batch of 12 cases
      (`batch-2026-11-13`).
 
    Pending:
@@ -37,8 +38,8 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
      `cycles_<battery>`).
    - Dashboard: show forced vs voluntary curtailment: done 2026-11-25 in Visualization
      (Energy flows Sankey nodes, stacked generation row of the operation detail).
-   - Not in this phase (user, 2026-11-25): Developer check of simultaneous charge and
-     discharge (the run stores netted flows per battery), warm start from the LP relaxation
+   - Not in this phase (user, 2026-11-25): check of simultaneous charge and
+     discharge (the Developer tab was removed on 2026-12-11) (the run stores netted flows per battery), warm start from the LP relaxation
      (M6). `dc_ac_ratio` stays PV peak / capacity_sell for now.
    - Simultaneous buy and sell inside one market (postponed by the user).
    - mFRR aliases in `esios_request` (user), then drop `MFRR.indicator_ids`.
@@ -47,7 +48,8 @@ Set by the user on 2026-11-08. Not in the README on purpose. Work in this order:
    **Milestone: first release, probably `0.2.0`** (user decision, 2026-11-13;
    `pyproject.toml` already declares `0.1.0` for the current state). It is made when
    1-3 are done and before the structural change of phase 4. After the release the repository
-   becomes **private** and development continues there.
+   becomes **private** and development continues there. Scope (user, 2026-12-11): one battery
+   per system (`System.add_module` rejects a second one); several batteries come later.
 4. **Scale**: more optimizers (beyond the perfect-foresight benchmark) and future-price
    estimation strategies. Together with the current structure this is the basic skeleton of the
    whole application. Detailed plan in "Phase 4 plan" below.

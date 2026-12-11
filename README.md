@@ -100,9 +100,9 @@ optimizer.solve()
 results = optimizer.results  # SimulationResult
 
 print(results.operation_timeseries)  # time series of the whole operation
-results.plot_operation()
-results.export("results.xlsx")
 ```
+
+To plot or export the results, save them as a run and open it in the dashboard (below).
 
 `add_module` returns the system, so calls can be chained.
 
@@ -113,7 +113,7 @@ or reproduce it.
 
 ```python
 run = optimizer.results.to_run(label="BESS 50 MW / 2 h", tags=["day-ahead"])
-run.save()             # -> runs/<date>_<label>_<id>/ (never overwrites a previous run)
+run.save()  # -> runs/<date>_<label>_<id>/ (never overwrites a previous run)
 ```
 
 ```
@@ -132,9 +132,9 @@ Saved runs can be loaded and listed:
 ```python
 from powersim import SimulationRun, list_runs
 
-catalog = list_runs("runs")                      # one row per run, with its KPIs
+catalog = list_runs("runs")  # one row per run, with its KPIs
 run = SimulationRun.load(catalog.loc[0, "path"])
-run.timeseries_wide()                            # one column per variable
+run.timeseries_wide()  # one column per variable
 ```
 
 ### Derived indicators (post-solve)
@@ -147,8 +147,8 @@ commitment, PV capture rate, price ≤ 0 exposure, battery usage...) and stores 
 ```python
 from powersim import update_runs, load_derived
 
-update_runs("runs")                                   # only runs missing or outdated
-load_derived(run.path, "indicators").kpis["spread"]   # {"tbn_capture": 0.97, ...}
+update_runs("runs")  # only runs missing or outdated
+load_derived(run.path, "indicators").kpis["spread"]  # {"tbn_capture": 0.97, ...}
 ```
 
 ```bash
@@ -194,7 +194,7 @@ debug mode with auto-reload). Stop it with `Ctrl+C`.
 | `capacity_sell` | Access capacity to sell to the grid, at the meter (MW) |
 | `efficiency` | Efficiency between the meter and the modules (transformer, cells), applied when exporting and when importing, in (0, 1] |
 
-Modules are added with `system.add_module(module)`. Batteries are stored in `system.batteries` and photovoltaic plants in `system.generators`.
+Modules are added with `system.add_module(module)`. Batteries are stored in `system.batteries` and photovoltaic plants in `system.generators`. For now a system holds **one battery** at most (adding a second one raises `ValueError`; model a larger storage as one battery with the total capacity and power) and any number of photovoltaic plants.
 
 ### Battery
 
@@ -279,7 +279,9 @@ market.get_info(start_date, end_date, *, esios_token=None, use_cache=True, clien
 from esios_request import EsiosClient
 
 with EsiosClient(use_cache=True) as client:
-    markets = [m.get_info("2025-01-01", "2025-12-31T23:59", client=client) for m in (DayAhead(), AFRR())]
+    markets = [
+        m.get_info("2025-01-01", "2025-12-31T23:59", client=client) for m in (DayAhead(), AFRR())
+    ]
 ```
 
 Each dataset is a DataFrame indexed by time (UTC) with a `value` column and one row per instant. Prices are the ones of the Spanish zone. If ESIOS returns no data for a dataset, or several values per instant, `get_info` raises `MarketDataError` instead of continuing with unusable data. Before 2024-11-19 23:00 UTC the aFRR band had a single price, which `AFRR` uses for both directions.

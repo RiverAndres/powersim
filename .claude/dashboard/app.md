@@ -30,7 +30,9 @@ Approximate, as context:
 |           |-----------------------------------------------------| panel:       |
 | [Visual.] |                                                     | defined by   |
 | [Sandbox] |              content of the active tab              | each tab     |
-| [Develop.]|                                                     | (see its .md)|
+|           |                                                     | (see its .md)|
+|           |                                                     |              |
+| about text|                                                     |              |
 +-----------+-----------------------------------------------------+--------------+
 ```
 
@@ -47,6 +49,18 @@ Approximate, as context:
 - Title "Tools" and one selectable card per tab (label + short description), from `TABS`
   (`powersim/dashboard/tabs/__init__.py`), in that order. The first tab is selected on start.
 - Every tab stays in the layout; only the selected one is displayed.
+- Tabs: Visualization and Sandbox. The Developer tab (simulation checks for debugging:
+  energy balance, cycle limit, simultaneous charge / discharge, export consistency, reserve
+  band backing and activation, exports at price ≤ 0) was removed with its code and tests
+  (user, 2026-12-11).
+- **About text** at the bottom of the panel (user, 2026-12-11: for the user's personal
+  information): Markdown (`dcc.Markdown`, links open in a new tab). Discreet greys (user,
+  same day): 11 px, faint grey, no separator line, links grey and underlined. Always at the
+  bottom of the panel whatever the length of the tab: the panel is as tall as the window
+  (the main area scrolls, not the panels) and a flex column, `margin-top: auto`. Set in `ABOUT` (`app.py`; user,
+  2026-12-11: "Developed by **Andrés Rivera Fortea**", link to github.com/RiverAndres and
+  "powersim <version> · MIT License", the version from `powersim.__version__`), `create_app(runs_dir, about="...")` or `powersim-dashboard --about
+  "..."`; an empty text hides it.
 
 ## Status row (top of the main area)
 

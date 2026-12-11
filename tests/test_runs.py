@@ -5,6 +5,7 @@ import pytest
 from conftest import TOL, make_afrr, make_day_ahead, time_index
 
 from powersim import Battery, PerfectOptimizer, SimulationRun, System, list_runs
+from powersim.runs._series import energy_flows
 
 RUN_FILES = {
     "manifest.json",
@@ -142,3 +143,43 @@ def test_list_runs(known_run, afrr_run, tmp_path):
 
 def test_list_runs_of_empty_folder(tmp_path):
     assert list_runs(tmp_path).empty
+
+
+def _flows(**columns):
+    data = pd.DataFrame(columns, index=time_index(len(next(iter(columns.values())))))
+    return energy_flows(data)
+
+
+def test_energy_flows_cases():
+    # Charging while exporting, discharging, charging while importing, idle.
+    flows = _flows(
+        P_generation=[10.0, 6.0, 1.0, 4.0],
+        P_excess=[1.0, 0.0, 0.0, 0.0],
+        P_storage_charge=[-4.0, 0.0, -5.0, 0.0],
+        P_storage_discharge=[0.0, 5.0, 0.0, 0.0],
+    )
+    assert flows["P_flow_pv_battery"].tolist() == pytest.approx([4.0, 0.0, 1.0, 0.0])
+    assert flows["P_flow_pv_grid"].tolist() == pytest.approx([5.0, 6.0, 0.0, 4.0])
+    assert flows["P_flow_grid_battery"].tolist() == pytest.approx([0.0, 0.0, 4.0, 0.0])
+
+
+def test_energy_flows_close_the_charge_and_the_pv():
+    # The meter does not enter: whatever it reads (efficiency, energy burned importing and
+    # exporting at once), the charge and the PV used are split exactly.
+    flows = _flows(
+        P_generation=[5.0, 1.0],
+        P_storage_charge=[-3.0, -5.0],
+        P_system_export=[1.5, 0.0],
+        P_system_import=[0.0, -4.5],
+    )
+    charge = flows["P_flow_pv_battery"] + flows["P_flow_grid_battery"]
+    assert charge.tolist() == pytest.approx([3.0, 5.0])
+    pv = flows["P_flow_pv_battery"] + flows["P_flow_pv_grid"]
+    assert pv.tolist() == pytest.approx([5.0, 1.0])
+
+
+def test_energy_flows_without_pv_or_battery():
+    assert (_flows(P_system_export=[0.0, 0.0]) == 0).all().all()
+    battery_only = _flows(P_storage_charge=[-2.0, 0.0], P_storage_discharge=[0.0, 3.0])
+    assert battery_only["P_flow_grid_battery"].tolist() == pytest.approx([2.0, 0.0])
+    assert (battery_only[["P_flow_pv_battery", "P_flow_pv_grid"]] == 0).all().all()

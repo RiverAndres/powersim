@@ -5,6 +5,8 @@ from dataclasses import replace
 import pytest
 from test_runs import solve_known_case
 
+import powersim
+
 pytest.importorskip("dash")
 
 import numpy as np  # noqa: E402
@@ -12,6 +14,7 @@ import pandas as pd  # noqa: E402
 
 from powersim.dashboard.app import _run_option_label, create_app, status_row  # noqa: E402
 from powersim.dashboard.components import (  # noqa: E402
+    EMPTY_FIGURE,
     badge,
     card,
     chart_card,
@@ -44,20 +47,22 @@ from powersim.dashboard.figures import (  # noqa: E402
     heatmap_figure,
     histogram_figure,
     line_figure,
+    nice_bound,
     rows_figure,
     sankey_figure,
     scatter_figure,
     series_color,
     stacked_bar_figure,
     stacked_node_positions,
+    step_frame,
 )
 from powersim.dashboard.formatting import axis_scale  # noqa: E402
-from powersim.dashboard.tabs import TABS, developer, sandbox, sizing_checks  # noqa: E402
+from powersim.dashboard.tabs import TABS, sandbox  # noqa: E402
 from powersim.dashboard.tabs import overview_data as od  # noqa: E402
 from powersim.dashboard.tabs import visualization as viz  # noqa: E402
 from powersim.dashboard.tabs.base import computation_key, should_compute  # noqa: E402
 from powersim.runs import list_runs  # noqa: E402
-from powersim.runs.indicators import Indicator, all_indicators, unavailable  # noqa: E402
+from powersim.runs.indicators import all_indicators  # noqa: E402
 from powersim.visualization.styles import color_for, market_color  # noqa: E402
 
 
@@ -69,17 +74,11 @@ def afrr_run():
 
 @pytest.fixture(scope="module")
 def pv_run(afrr_run):
-    """``afrr_run`` with synthetic PV generation, exported to the grid."""
+    """``afrr_run`` with synthetic PV generation."""
     data = afrr_run.timeseries.copy()
     times = data["time"].unique()
-    pv = pd.DataFrame(
-        {
-            "time": list(times) * 2,
-            "variable": ["P_generation"] * len(times) + ["E_system_sell_generation"] * len(times),
-            "value": [5.0] * len(times) * 2,
-        }
-    )
-    data = data[~data["variable"].isin(["P_generation", "E_system_sell_generation"])]
+    pv = pd.DataFrame({"time": times, "variable": "P_generation", "value": 5.0})
+    data = data[data["variable"] != "P_generation"]
     inputs = {**afrr_run.inputs, "generators": [{"peak_power": None, "name": "pv"}]}
     return replace(afrr_run, timeseries=pd.concat([data, pv]), inputs=inputs)
 
@@ -104,6 +103,17 @@ def trace_names(fig) -> set[str]:
     return {trace.name for trace in fig.data}
 
 
+def _largest_imbalance(links: list[tuple[str, str, float]], pv: float) -> float:
+    """Largest gap (MWh) between inflows and outflows of a Sankey node (PV against its
+    generation), to check that the flows close."""
+    inflow, outflow = {}, {}
+    for source, target, value in links:
+        outflow[source] = outflow.get(source, 0.0) + value
+        inflow[target] = inflow.get(target, 0.0) + value
+    inflow["PV"] = inflow.get("PV", 0.0) + pv
+    return max((abs(inflow[n] - outflow[n]) for n in inflow if n in outflow), default=0.0)
+
+
 # ---------- App and tabs ----------
 
 
@@ -119,11 +129,8 @@ def test_app_builds_with_runs(afrr_run, tmp_path):
         "run-status",
         "tab-visualization",
         "tab-sandbox",
-        "tab-developer",
-        "developer-checks",
         "visualization-plant",
         "visualization-kpis",
-        "visualization-checks",
         *viz.OVERVIEW_GRAPHS,
         *viz.FOOTNOTES,
         *[f"{card_id}-title" for card_id in viz.DYNAMIC_HEADS],
@@ -143,6 +150,21 @@ def test_header_info_text(tmp_path):
     assert "My info" in str(create_app(tmp_path, info="My info").layout)
 
 
+def test_about_text_at_the_bottom_of_the_left_panel(tmp_path):
+    """User, 2026-12-11: a free text (Markdown) below the tools, for the user's own info."""
+    layout = create_app(tmp_path, about="**Me** · [web](https://example.com)").layout
+    (about,) = [c for c in _walk([layout]) if getattr(c, "id", None) == "sidebar-about"]
+    assert about.children == "**Me** · [web](https://example.com)"
+    (left,) = [c for c in _walk([layout]) if "sidebar-left" in (getattr(c, "className", "") or "")]
+    assert about in left.children and left.children[-1] is about
+    no_about = create_app(tmp_path, about="  ").layout
+    assert "sidebar-about" not in str(no_about)
+    # Default (user, 2026-12-11): author, GitHub account, version and license.
+    default = str(create_app(tmp_path).layout)
+    assert "Andrés Rivera Fortea" in default and "https://github.com/RiverAndres" in default
+    assert f"powersim {powersim.__version__} · MIT License" in default
+
+
 def test_app_builds_without_runs(tmp_path):
     assert create_app(tmp_path / "missing").layout is not None
 
@@ -159,7 +181,7 @@ def test_callback_ids_exist_in_layout(tmp_path):
 
 
 def test_tabs_have_unique_prefixed_ids():
-    assert [tab.id for tab in TABS] == ["visualization", "sandbox", "developer"]
+    assert [tab.id for tab in TABS] == ["visualization", "sandbox"]
     for tab in TABS:
         ids = [c.id for c in _walk(tab.layout()) if getattr(c, "id", None)]
         assert all(i.startswith(f"{tab.id}-") for i in ids), ids
@@ -179,29 +201,210 @@ def _curtailing_pv_run():
     return optimizer.solve(tee=False).results.to_run(label="PV curtailment")
 
 
-def test_energy_flows_split_the_curtailment(tmp_path):
-    """Runs with the split show forced and voluntary curtailment as two Sankey nodes."""
+def test_energy_flows_split_the_unused_pv(tmp_path):
+    """Runs with the split show the unused PV (grid limit / economic) as two Sankey nodes; not
+    called "curtailment" (user, 2026-12-02: the grid operator's curtailment is not simulated)."""
     data = load_timeseries(str(_curtailing_pv_run().save(tmp_path)))
 
     links = {(s, t): v for s, t, v in od.sankey_links(data)[0]}
-    assert links[("PV", "Forced curtailment")] == pytest.approx(12)
-    assert links[("PV", "Voluntary curtailment")] == pytest.approx(5)
-    assert ("PV", "Curtailment") not in links
+    assert links[("PV", "Unused PV (grid limit)")] == pytest.approx(12)
+    assert links[("PV", "Unused PV (economic)")] == pytest.approx(5)
+    assert ("PV", "Unused PV") not in links
     labels = viz.energy_sankey_figure(data).data[0].node.label
-    assert any(label.startswith("Forced curtailment") for label in labels)
+    assert any(label.startswith("Unused PV (grid limit)") for label in labels)
+    assert not any("urtail" in label for label in labels)
+
+
+def test_energy_list_splits_what_is_not_delivered(tmp_path):
+    """Energy list (user, 2026-12-02): unused PV split into grid limit / economic under "Not
+    delivered to the grid", every row in MWh (no GWh mixed in)."""
+    run = _curtailing_pv_run()
+    data = load_timeseries(str(run.save(tmp_path)))
+    rows = {row["label"]: row for row in viz.energy_rows(run, data)}
+    assert rows["Unused PV (grid limit)"]["value"] == pytest.approx(12)
+    assert rows["Unused PV (economic)"]["value"] == pytest.approx(5)
+    assert all(not row.get("compact") for row in rows.values() if not row.get("heading"))
+
+
+@pytest.mark.parametrize("run_name", ["afrr_run", "curtailing"])
+def test_energy_list_and_sankey_close_the_balance(run_name, request, tmp_path):
+    """What enters (PV + import) = what leaves (export + every "not delivered" row), and the
+    Sankey battery losses are the list's (charged − discharged), user 2026-12-02."""
+    run = _curtailing_pv_run() if run_name == "curtailing" else request.getfixturevalue(run_name)
+    data = load_timeseries(str(run.save(tmp_path)))
+    rows = {r["label"]: r["value"] for r in viz.energy_rows(run, data) if not r.get("heading")}
+    moved = {"PV generation", "Exported", "Imported", "Battery charged", "Battery discharged"}
+    inflow = rows.get("PV generation", 0.0) + rows["Imported"]
+    outflow = rows["Exported"] + sum(v for k, v in rows.items() if k not in moved)
+    assert inflow == pytest.approx(outflow, abs=1e-6)
+    links, pv = od.sankey_links(data, run.inputs)
+    by_pair = {(s, t): v for s, t, v in links}
+    if "Battery losses" in rows:
+        assert by_pair[("Battery", "Battery losses")] == pytest.approx(rows["Battery losses"])
+    assert _largest_imbalance(links, pv) < 1e-6
 
 
 def test_energy_flows_of_runs_without_the_split(pv_run):
     data = pv_run.timeseries_wide().drop(columns=["P_excess_forced", "P_excess_voluntary"])
     targets = {t for _, t, _ in od.sankey_links(data)[0]}
-    assert "Curtailment" in targets and "Forced curtailment" not in targets
+    assert "Unused PV" in targets and "Unused PV (grid limit)" not in targets
+
+
+def test_energy_flows_with_energy_stored_at_the_start_or_left_at_the_end(afrr_run):
+    """Battery losses exclude the energy left in the battery at the end (its own node) and
+    include none of the energy it had at the start ("Initial charge" node); balance holds."""
+    data = afrr_run.timeseries_wide()
+    (battery,) = afrr_run.inputs["batteries"]
+    soc_end = float(data[f"SOC_{battery['name']}"].iloc[-1])
+    base = {(s, t): v for s, t, v in od.sankey_links(data, afrr_run.inputs)[0]}
+
+    started_full = {"batteries": [{**battery, "soc_initial": soc_end + 0.5}]}
+    links, pv = od.sankey_links(data, started_full)
+    by_pair = {(s, t): v for s, t, v in links}
+    stored_start = 0.5 * battery["capacity"]
+    assert by_pair[("Initial charge", "Battery")] == pytest.approx(stored_start)
+    assert by_pair[("Battery", "Battery losses")] == pytest.approx(
+        base[("Battery", "Battery losses")] + stored_start
+    )
+    assert _largest_imbalance(links, pv) < 1e-6
+
+    ended_full = {"batteries": [{**battery, "soc_initial": soc_end - 0.1}]}
+    by_pair = {(s, t): v for s, t, v in od.sankey_links(data, ended_full)[0]}
+    assert by_pair[("Battery", "Left in battery")] == pytest.approx(0.1 * battery["capacity"])
+
+
+def test_revenue_by_market(afrr_run):
+    """Tried in the Sandbox (2026-12-02), replaced Revenue by stream (2026-12-11): streams
+    stacked per market (income right, costs left) and the net of each market in its own
+    column."""
+    data = afrr_run.timeseries_wide()
+    fig = viz.market_revenue_figure(data)
+    totals, market_of = od.revenue_streams(data)
+    net = (
+        pd.Series(totals.values, index=[market_of[k] for k in totals.index]).groupby(level=0).sum()
+    )
+    bars = [t for t in fig.data if t.type == "bar"]
+    assert len(bars) == len(totals) and all(t.orientation == "h" for t in bars)
+    (ticks,) = [t for t in fig.data if t.type == "scatter"]
+    assert dict(zip(ticks.y, ticks.x, strict=True)) == pytest.approx(net.to_dict())
+    labels = [a.text for a in fig.layout.annotations]
+    assert "NET" in labels and len(labels) == len(net) + 1
+    # User, 2026-12-03: the net tick spans the bar thickness whatever the number of markets.
+    order = list(fig.layout.yaxis.categoryarray)
+    half = (1 - viz.NET_BARGAP) / 2
+    for shape in fig.layout.shapes:
+        position = order.index(net[net == shape.x0].index[0])
+        assert (shape.y0, shape.y1) == pytest.approx((position - half, position + half))
+    assert fig.layout.yaxis.range[1] - fig.layout.yaxis.range[0] >= viz.NET_MIN_SLOTS
+
+
+def test_power_ratios():
+    """Plant sizing table (user, 2026-12-11, tried in the Sandbox): every rated power over the
+    export capacity, and the battery capacity over the mean daily PV production."""
+    inputs = {
+        "system": {"capacity_sell": 5.0, "capacity_buy": 8.0},
+        "generators": [{"name": "pv", "peak_power": 6.5, "nominal_power": 5.5}],
+        "batteries": [{"capacity": 10.0, "c_rate": 0.5}],
+    }
+    # Two days, 1 MW of PV in 20 hours a day: 20 MWh a day.
+    index = pd.date_range("2025-01-01", periods=48, freq="h", tz="UTC")
+    data = pd.DataFrame({"P_generation": ([1.0] * 20 + [0.0] * 4) * 2}, index=index)
+    rows = {row["label"]: row for row in viz.power_ratios(inputs, data)}
+    ratios = {label: row["ratio"] for label, row in rows.items()}
+    assert ratios == pytest.approx(
+        {
+            "Export capacity": 1.0,
+            "Import capacity": 1.6,  # the export capacity is the reference even if smaller
+            "PV peak (DC)": 1.3,
+            "PV inverter (AC)": 1.1,
+            "Battery power": 1.0,
+            "Battery capacity": 0.5,  # 10 MWh / 20 MWh a day
+        }
+    )
+    assert [label for label, row in rows.items() if row["reference"]] == ["Export capacity"]
+    table = str(viz.power_ratios_table(inputs, data))
+    assert "Export capacity (reference)" in table and "0.50× daily PV (20.0 MWh)" in table
+    assert "Plant ratios" in table and "larger of export and import" not in table
+    # No PV data or no battery: no capacity row; no export capacity: no power ratios.
+    assert "Battery capacity" not in {r["label"] for r in viz.power_ratios(inputs)}
+    rows = viz.power_ratios({"system": {"capacity_buy": 4.0}})
+    assert [(r["label"], r["ratio"]) for r in rows] == [("Import capacity", None)]
 
 
 def test_sandbox_is_empty_without_experiments(tmp_path):
-    """All experiments were moved or discarded (2026-11-25): only a note, no callbacks."""
+    """Every experiment was moved or discarded (2026-12-11): only a note, no callbacks."""
     assert "No experiments right now" in str(sandbox.layout())
     app = create_app(tmp_path)
     assert not any("sandbox-" in key for key in app.callback_map if "computed" not in key)
+
+
+def test_operation_detail_is_drawn_as_steps(tmp_path):
+    """Assets and markets charts with every trace drawn as steps ("hv", user 2026-11-30), the
+    last period kept at its full width."""
+    path = str(_curtailing_pv_run().save(tmp_path))
+    data = load_timeseries(path)
+    week = od.week_options(data.index)[0]["value"]
+
+    assets, markets = viz.detail_outputs(path, week)
+
+    for fig in (assets, markets):
+        assert fig.data and all(trace.line.shape == "hv" for trace in fig.data)
+    pv_used = next(t for t in assets.data if t.name == "PV used")
+    assert len(pv_used.x) == len(data) + 1
+    assert pd.Timestamp(pv_used.x[-1]) == data.index[-1] + pd.Timedelta("15min")
+    assert viz.detail_outputs(None, None)[0] is EMPTY_FIGURE
+
+
+def test_storage_row_has_the_soc_on_a_right_axis(afrr_run, tmp_path):
+    """SOC (user, 2026-11-30) on a right axis of the storage row: 0 / 50 / 100 % aligned with
+    the lowest power tick / 0 MW / the highest one; the POI row (matched) gets the same ticks;
+    each SOC value sits at the end of its period."""
+    path = str(afrr_run.save(tmp_path))
+    data = load_timeseries(path)
+    assets, _ = viz.detail_outputs(path, None)
+    window = od.time_window(data, None)
+
+    (soc_column,) = [c for c in window.columns if c.startswith("SOC_")]
+    soc = next(t for t in assets.data if t.name == f"{soc_column.removeprefix('SOC_')} SOC")
+    right = assets.layout[f"yaxis{soc.yaxis.removeprefix('y')}"]
+    storage = assets.layout[right.overlaying.replace("y", "yaxis")]
+    assert right.side == "right" and right.tickformat == ".0%"
+    assert list(right.tickvals) == [0.0, 0.25, 0.5, 0.75, 1.0]
+    bound = storage.tickvals[-1]
+    assert list(storage.tickvals) == [-bound, -bound / 2, 0.0, bound / 2, bound]
+    power = window[["P_storage_charge", "P_storage_discharge", "P_system_export"]]
+    assert bound >= power.abs().max().max()
+    # Same relative position of the matching ticks on both axes.
+    left_lo, left_hi = storage.range
+    right_lo, right_hi = right.range
+    for left_tick, right_tick in zip(storage.tickvals, right.tickvals, strict=True):
+        assert (left_tick - left_lo) / (left_hi - left_lo) == pytest.approx(
+            (right_tick - right_lo) / (right_hi - right_lo)
+        )
+    assert pd.Timestamp(soc.x[0]) == window.index[0] + pd.Timedelta("15min")
+    assert list(soc.y) == pytest.approx(window[soc_column].tolist())
+    poi = [a for k, a in assets.layout.to_plotly_json().items() if k.startswith("yaxis")]
+    assert any(
+        a.get("matches") and list(a.get("tickvals", [])) == list(storage.tickvals) for a in poi
+    )
+
+
+def test_nice_bound():
+    assert [nice_bound(v) for v in (5, 5.1, 0.3, 12, 0)] == [5, 10, 0.5, 20, 1]
+
+
+def test_step_frame_adds_the_end_of_the_last_period():
+    index = pd.date_range("2025-01-01", periods=3, freq="1h", tz="UTC")
+    frame = pd.DataFrame({"a": [1.0, 2.0, 3.0]}, index=index)
+
+    stepped = step_frame(frame)
+
+    assert stepped["a"].tolist() == [1.0, 2.0, 3.0, 3.0]
+    assert stepped.index[-1] == index[-1] + pd.Timedelta("1h")
+    assert step_frame(frame.iloc[:1]).equals(frame.iloc[:1])  # nothing to infer the step from
+    line = line_figure(frame, step=True).data[0]
+    assert line.line.shape == "hv" and len(line.x) == 4
+    assert area_figure(frame).data[0].line.shape is None  # default unchanged
 
 
 def test_generation_row_stacks_pv_used_and_curtailment(tmp_path):
@@ -217,10 +420,52 @@ def test_generation_row_stacks_pv_used_and_curtailment(tmp_path):
     generation = [t for t in fig.data if t.yaxis in (None, "y")]
     assert {t.name for t in generation} == {
         "PV used",
-        "Forced curtailment",
-        "Voluntary curtailment",
+        "Unused PV (grid limit)",
+        "Unused PV (economic)",
     }
     assert all(t.stackgroup == "positive" for t in generation)
+
+
+def test_inverter_clipping_is_stored_and_stacked_on_top(tmp_path):
+    """PV of 10 MW before a 7 MW inverter on a 5 MW connection: 3 MW clipped in every period
+    (stored in the run as P_clipping) and stacked above the curtailment; P_generation stays
+    the production after the inverter."""
+    from conftest import make_day_ahead, time_index
+
+    from powersim import PerfectOptimizer, Photovoltaic, System
+
+    system = System(capacity_buy=0, capacity_sell=5, efficiency=1)
+    profile = pd.Series([10.0] * 4, index=time_index(4))
+    with pytest.warns(UserWarning, match="clipped"):
+        system.add_module(Photovoltaic.from_profile(profile, peak_power=10, nominal_power=7))
+    optimizer = PerfectOptimizer(system, [make_day_ahead([50, -10, 50, 50])])
+    run = optimizer.solve(tee=False).results.to_run(label="clipping")
+    data = load_timeseries(str(run.save(tmp_path)))
+
+    assert data["P_generation"].tolist() == pytest.approx([7.0] * len(data))
+    assert data["P_clipping"].tolist() == pytest.approx([3.0] * len(data))
+    assert run.kpis["clipping_energy_MWh"] == pytest.approx(12)  # 3 MW x 4 h
+    split = viz.generation_split(data)
+    assert list(split.columns) == [
+        "P_generation_used",
+        "P_excess_voluntary",
+        "P_excess_forced",
+        "P_clipping",
+    ]
+    assert split.sum(axis=1).tolist() == pytest.approx([10.0] * len(data))  # before the inverter
+    labels = od.series_labels([*data.columns, "P_generation_used"])
+    names = [t.name for t in viz.assets_figure_from(data, labels=labels).data]
+    assert "Inverter clipping" in names
+
+    # Sankey: clipping leaves PV, so the PV node is the production before the inverter, and
+    # the energy balance still closes.
+    links, pv = od.sankey_links(data)
+    assert {(s, t): v for s, t, v in links}[("PV", "Inverter clipping")] == pytest.approx(12)
+    assert pv == pytest.approx(40)  # 10 MW x 4 h
+    assert _largest_imbalance(links, pv) < 1e-6
+    labels = viz.energy_sankey_figure(data).data[0].node.label
+    assert any(label.startswith("Inverter clipping") for label in labels)
+    assert any(label.startswith("PV · 40") for label in labels)
 
 
 def test_generation_split_of_runs_without_the_split(pv_run):
@@ -231,139 +476,11 @@ def test_generation_split_of_runs_without_the_split(pv_run):
     assert split["P_generation_used"].tolist() == pytest.approx([4.0] * len(data))
 
 
-def _sizing_results(sizing=None, grid=None, usage=None, afrr=None, pv=None) -> dict:
-    def make(kpis):
-        return Indicator(kpis=kpis) if kpis is not None else unavailable("n/a")
-
-    return {
-        "sizing": make(sizing),
-        "grid": make(grid),
-        "battery_usage": make(usage),
-        "afrr": make(afrr),
-        "pv_capture": make(pv),
-    }
-
-
-def test_sizing_checks_verdicts():
-    battery = {
-        "battery_power": 5.0,
-        "extra_power_value": 3_000.0,
-        "average_power_value": 85_000.0,
-        "duration_hours": 2.0,
-        "full_range_days_share": 0.99,
-        "next_hour_value": 37_000.0,
-        "last_hour_value": 41_000.0,
-        "average_energy_value": 42_000.0,
-        "mean_cycles_day": 1.3,
-        "yearly_budget_used": 0.7,
-        "days_at_cycle_limit_share": 0.0,
-        "band_cap_share": 0.97,
-        "band_cap": 2.5,
-    }
-    grid = {"capacity_sell": 5.0, "capacity_buy": 5.0, "capacity_factor": 0.2}
-    usage = {"soc_min": 0.0, "soc_max": 1.0, "mean_daily_dod": 0.99, "idle_share": 0.5}
-
-    def verdicts(sizing, grid=grid, usage=usage, **others):
-        results = _sizing_results(sizing, grid, usage, **others)
-        return {c["label"]: c for c in sizing_checks.sizing_checks(results)}
-
-    by_label = verdicts(battery, afrr={"market": "AFRR"})
-    labels = list(by_label)
-    # The grid access comes first, as a given condition (no status).
-    assert labels[0] == "Grid access" and by_label["Grid access"]["status"] is None
-    access = by_label["Is the battery power coherent with the grid access?"]
-    assert access["status"] == "ok" and access["value"].startswith("Matched")
-    hours = by_label["Do the battery hours make sense?"]
-    assert hours["status"] == "warn" and hours["value"].startswith("Short")
-    assert by_label["AFRR band"]["status"] is None  # informative row
-    assert "Is the PV peak coherent with the grid access?" not in by_label  # no PV
-
-    # Battery below the access: worth filling only if one more MW earns enough.
-    small = {**battery, "battery_power": 3.0}
-    access = verdicts(small)["Is the battery power coherent with the grid access?"]
-    assert access["status"] == "ok" and "adds only" in access["value"]
-    access = verdicts({**small, "extra_power_value": 60_000.0})[
-        "Is the battery power coherent with the grid access?"
-    ]
-    assert access["status"] == "warn"
-    above = verdicts({**battery, "battery_power": 7.0})
-    assert above["Is the battery power coherent with the grid access?"]["status"] == "info"
-
-    # PV: battery absorbs the small excess, little clipping → room for more PV.
-    pv = {"pv_energy_mwh": 100.0, "pv_peak": 6.0, "pv_max_mw": 5.7, "pv_excess_mw": 0.7}
-    pv |= {"pv_above_connection_mwh": 0.4, "pv_spilled_battery_full_mwh": 0.8}
-    pv |= {"dc_ac_ratio": 1.2, "battery_charge_from_pv_share": 0.8}
-    by_label = verdicts({**battery, **pv}, pv={})
-    assert by_label["Is the battery power coherent with the PV?"]["status"] == "ok"
-    assert by_label["Is the PV peak coherent with the grid access?"]["value"].startswith("Room")
-    # Too much PV: lost with the battery full; battery smaller than the PV excess.
-    lots = {**battery, **pv, "pv_spilled_battery_full_mwh": 5.0, "pv_excess_mw": 6.0}
-    by_label = verdicts(lots, pv={})
-    assert by_label["Is the battery power coherent with the PV?"]["value"].startswith("Too small")
-    assert by_label["Is the PV peak coherent with the grid access?"]["status"] == "warn"
-
-    # Long battery: the last installed hour earns little.
-    long = {**battery, "full_range_days_share": 0.2, "last_hour_value": 5_000.0}
-    hours = verdicts(long)["Do the battery hours make sense?"]
-    assert hours["status"] == "info" and hours["value"].startswith("Long")
-    # The cycle limit binding also asks for more hours.
-    tight = {**long, "last_hour_value": 41_000.0, "yearly_budget_used": 0.99}
-    assert verdicts(tight)["Do the battery hours make sense?"]["value"] == (
-        "Short · the cycle limit binds"
-    )
-    assert sizing_checks.sizing_checks(_sizing_results()) == []
-
-    # Plant without assets (limit case): import 0 MW is shown, no battery shares in the band.
-    bare = verdicts(
-        {"band_cap_share": 0.9, "band_cap": 2.5},
-        grid={**grid, "capacity_buy": 0},
-        usage=None,
-        afrr={"market": "AFRR"},
-    )
-    assert bare["Grid access"]["value"] == "export 5 MW · import 0 MW"
-    assert bare["AFRR band"]["detail"] == "cap 2.5 MW"
-
-
-def test_developer_checks(afrr_run, tmp_path):
-    assert "developer-checks" in str(developer.layout())
-    checks = str(developer.checks_outputs(str(afrr_run.save(tmp_path))))
-    assert "Energy balance" in checks and "Curtailment" not in checks
-    assert "Reserve band backed by the assets" in checks and "Exports at price ≤ 0" in checks
-    assert developer.checks_outputs(None) == []
-
-
 def test_flow_charts_without_flows(frame):
     """A run without assets (limit case) has no flows: a message instead of empty axes."""
     zero = frame.assign(**{c: 0.0 for c in frame.columns if c.startswith(("P_", "E_"))})
     for fig in (viz.energy_sankey_figure(zero), viz.period_flows_figure(zero)):
         assert not fig.data and fig.layout.annotations[0].text == viz.NO_FLOWS
-
-
-def test_reserve_checks_against_assets():
-    index = pd.date_range("2026-01-01", periods=4, freq="h", tz="UTC")
-    data = pd.DataFrame(
-        {
-            "P_generation": [0.0, 3.0, 3.0, 0.0],
-            "Band_up_AFRR": [2.0, 2.0, 0.0, 0.0],
-            "Band_down_AFRR": [0.0, 0.0, -1.0, 0.0],  # down series are stored < 0
-            "P_up_AFRR": [0.0, 2.0, 0.0, 0.0],
-            "P_down_AFRR": [-1.0, 0.0, -1.0, 0.0],  # 1st period: down without down band
-        },
-        index=index,
-    )
-    # No battery: the 1st period (no PV) has 2 MW of band with nothing behind it.
-    backing = developer.band_backing_check(data, battery_power=0.0)
-    assert backing["status"] == "warn" and backing["value"].startswith("33%")
-    assert "largest excess 2.00 MW" in backing["detail"]
-    assert developer.band_backing_check(data, battery_power=2.0)["status"] == "ok"
-    activation = developer.activation_check(data)
-    assert activation["status"] == "warn" and "down 1 periods" in activation["detail"]
-    assert "1 MWh" in activation["detail"]
-    within = data.assign(P_down_AFRR=[0.0, 0.0, -1.0, 0.0])
-    assert developer.activation_check(within)["status"] == "ok"
-    no_band = data.drop(columns=[c for c in data if "AFRR" in c])
-    assert developer.band_backing_check(no_band, 0.0) is None
-    assert developer.activation_check(no_band) is None
 
 
 def test_status_summary_names():
@@ -387,7 +504,7 @@ def test_figure_heights_match_their_cards(afrr_run, pv_run, tmp_path):
     path = str(afrr_run.save(tmp_path / "c"))
     overview = viz.overview_outputs(path)
     figures = dict(
-        zip(viz.OVERVIEW_GRAPHS, overview[3 : 3 + len(viz.OVERVIEW_GRAPHS)], strict=True)
+        zip(viz.OVERVIEW_GRAPHS, overview[2 : 2 + len(viz.OVERVIEW_GRAPHS)], strict=True)
     )
     figures |= dict(
         zip(
@@ -474,27 +591,30 @@ def test_status_row(afrr_run):
 def test_overview_callback(afrr_run, tmp_path):
     path = str(afrr_run.save(tmp_path))
     outputs = viz.overview_outputs(path)
-    plant, kpis, checks, *rest = outputs
+    plant, kpis, *rest = outputs
     figures = rest[: len(viz.OVERVIEW_GRAPHS)]
     rest = rest[len(viz.OVERVIEW_GRAPHS) :]
     notes, rest = rest[: len(viz.FOOTNOTES)], rest[len(viz.FOOTNOTES) :]
     heads, rest = rest[: 2 * len(viz.DYNAMIC_HEADS)], rest[2 * len(viz.DYNAMIC_HEADS) :]
-    charts_hidden, empty_hidden, weeks, week, quality, quality_hidden, sizing, sizing_hidden = rest
+    charts_hidden, empty_hidden, weeks, week, sizing, sizing_hidden = rest
     assert all(hasattr(f, "data") for f in figures) and len(notes) == len(viz.FOOTNOTES)
     assert heads[0] == "Revenue by day" and "per day" in heads[1]  # 8-hour run
     assert (charts_hidden, empty_hidden) == (False, True)  # it has a battery
     titles = [c.children for c in _walk(plant) if getattr(c, "className", None) == "spec-title"]
     assert titles == ["Grid connection", "Battery", "Markets", "Period"]  # no PV
     assert "Total revenue" in str(kpis) and "PV generation" not in str(kpis)
-    # Checks: sizing questions, the grid access first; simulation checks live in Developer.
-    assert "Grid access" in str(checks) and "Do the battery hours make sense?" in str(checks)
-    assert "visualization-limits-monthly" in str(checks) and "Energy balance" not in str(checks)
     assert weeks and week == weeks[0]["value"]
-    assert "Revenue quality" in str(quality) and not quality_hidden
-    assert "Grid connection" in str(sizing) and not sizing_hidden
+    # Revenue quality and the sizing checks were removed (2026-12-11); the sizing charts are
+    # under review in the Sandbox (2026-11-30).
+    assert "Revenue quality" not in str(outputs) and "Grid access" not in str(outputs)
+    assert "Checks" not in str(viz.layout()) and "limits-monthly" not in str(outputs)
+    # Plant sizing: the plant ratios table and the duration curves (lists removed, 2026-12-11).
+    assert "Plant ratios" in str(sizing) and "Export capacity (reference)" in str(sizing)
+    assert "grid-duration" in str(sizing) and "Grid connection" not in str(sizing)
+    assert not sizing_hidden
 
     empty = viz.overview_outputs(None)
-    assert empty[-6:] == ([], None, [], True, [], True) and len(empty) == len(outputs)
+    assert empty[-4:] == ([], None, [], True) and len(empty) == len(outputs)
 
 
 def labels(rows: list[dict]) -> list[str]:
@@ -504,55 +624,6 @@ def labels(rows: list[dict]) -> list[str]:
 def stat_labels(components) -> list[str]:
     """Labels of the stat rows of a layout, in order."""
     return [c.children for c in _walk(components) if getattr(c, "className", None) == "stat-label"]
-
-
-def test_revenue_quality_blocks(afrr_run, pv_run, pv_only_run):
-    rule = od.DAILY
-    # Battery + aFRR, no PV: list (1/3) beside the spread chart (2/3), no PV capture row.
-    results = indicators_of(afrr_run)
-    rows = viz.quality_rows(results)
-    assert labels(rows) == ["Battery realized spread", "Value per cycle", "Top 10 % days"]
-    assert [row["primary"] for row in rows] == [True, False, False]
-    assert "break-even" in rows[0]["sub"] and "discharge" not in rows[0]["sub"]
-    (row,) = viz.revenue_quality(results, rule)
-    assert "columns-start" in row.className
-    assert row.style["--columns"] == "minmax(0, 1fr) minmax(0, 2fr)"
-    assert graph_ids([row]) == {"visualization-spread-periods"}
-    assert "Spread by day: available vs realized" in str(row)
-    spread_card = row.children[1]
-    assert spread_card.children[1].style["height"] == f"{viz.SPREAD_CHART_HEIGHT}px"
-
-    # PV + battery: 4 rows; the PV row shows the export capture with storage.
-    with_pv = viz.quality_rows(indicators_of(pv_run))
-    assert len(with_pv) == 4 and "with storage · " in with_pv[2]["sub"]
-
-    # PV only: no battery rows, no chart; the list takes the full width in two columns.
-    pv_only = viz.revenue_quality(indicators_of(pv_only_run), rule)
-    assert stat_labels(pv_only) == ["PV capture rate", "Top 10 % days"]
-    assert "vs avg" in str(pv_only) and graph_ids(pv_only) == set()
-    assert pv_only[0].children[1].style["--stat-columns"] == 2
-
-    figure = viz.spread_period_figure(results["spread"].tables["daily"], rule, 4)
-    assert trace_names(figure) == {"TB4 spread", "Realized spread"}
-
-
-def test_spread_chart_drops_barely_covered_periods():
-    days = pd.date_range("2025-09-10", "2025-11-01", freq="D")  # Sep 21/30, Oct full, Nov 1/30
-    daily = pd.DataFrame(
-        {
-            "tbn_spread": 50.0,
-            "discharge_energy": 1.0,
-            "discharge_value": 100.0,
-            "charge_energy": 1.0,
-            "charge_value": 40.0,
-        },
-        index=days,
-    )
-    coverage = od.day_coverage(days, od.MONTHLY)
-    assert coverage.round(2).tolist() == [0.7, 1.0, 0.03]
-    figure = viz.spread_period_figure(daily, od.MONTHLY, 4)
-    months = [pd.Timestamp(x).month for x in figure.data[0].x]
-    assert months == [9, 10]  # November (1 day) dropped
 
 
 def test_curves_differ():
@@ -582,36 +653,8 @@ def test_plant_sizing_blocks(afrr_run, pv_run, pv_only_run):
     results = indicators_of(afrr_run)
     data = afrr_run.timeseries_wide()
     curve = od.battery_duration(data, 2.5)  # 2.5 MW battery vs 10 MW grid: curves differ
-    sizing = viz.plant_sizing(results, battery_power=2.5, battery_curve=curve)
-    lists, charts = sizing
-    grid_card, battery_card = lists.children
-    assert "columns-start" in lists.className
-    assert lists.style["--columns"] == "minmax(0, 1fr) minmax(0, 2fr)"
-    assert battery_card.children[1].style["--stat-columns"] == 2
-    assert grid_card.children[0].children[0].children == "Grid connection"
-    assert battery_card.children[0].children[0].children == "Battery"
-    grid_rows = viz.grid_rows(results["grid"].kpis)
-    assert [(r["label"], r["primary"]) for r in grid_rows] == [
-        ("Time at export limit", True),
-        ("Time at import limit", False),
-        ("POI capacity factor", False),
-    ]
-    battery_rows = viz.battery_rows(
-        results["battery_usage"].kpis, results["afrr"].kpis, battery_power=2.5
-    )
-    assert [(r["label"], r["primary"]) for r in battery_rows] == [
-        ("Time at power limit", True),
-        ("Mean daily depth of discharge", False),
-        ("Time at min SOC", False),
-        ("Time at max SOC", False),
-        ("Idle time", False),
-        ("Avg aFRR band up", False),
-        ("Avg aFRR band down", False),
-    ]
-    assert stat_labels([battery_card]) == labels(battery_rows)
-    assert "≥ 99 % of 2.5 MW, charge or discharge" in str(sizing)
-    # Without aFRR: 5 battery rows.
-    assert len(viz.battery_rows(results["battery_usage"].kpis, None)) == 5
+    # User, 2026-12-11: only the duration curves (the grid / battery lists were removed).
+    (charts,) = viz.plant_sizing(results, battery_curve=curve)
 
     # POI curve on the left, battery curve on the right, with the ±100 % lines.
     assert [c.children[1].id for c in charts.children] == [
@@ -623,37 +666,29 @@ def test_plant_sizing_blocks(afrr_run, pv_run, pv_only_run):
         assert sorted(shape.y0 for shape in figure.layout.shapes) == [-1.0, 1.0]
 
     # Battery curve identical to the POI curve (battery-only run, battery power = grid
-    # limit): left out, the POI curve takes the full width; both lists stay.
+    # limit): left out, the POI curve takes the full width.
     same = viz.plant_sizing(results, battery_curve=results["grid"].tables["duration"].copy())
     assert graph_ids(same) == {"visualization-grid-duration"}
-    assert len(same[0].children) == 2 and len(same[1].children) == 1
+    assert len(same) == 1 and len(same[0].children) == 1
+    assert "Grid connection" not in str(same)
     # PV run: the battery curve differs from the POI curve, both shown.
     pv_results = indicators_of(pv_run)
     pv_curve = od.battery_duration(pv_run.timeseries_wide(), 2.5)
     assert od.curves_differ(pv_curve, pv_results["grid"].tables["duration"])
     assert len(graph_ids(viz.plant_sizing(pv_results, battery_curve=pv_curve))) == 2
 
-    # No battery nor aFRR: only the grid list and the POI curve (full width).
+    # No battery nor aFRR: only the POI curve (full width).
+    pv_only_results = indicators_of(pv_only_run)
     pv_only = viz.plant_sizing(
-        indicators_of(pv_only_run),
+        pv_only_results,
         battery_curve=od.battery_duration(pv_only_run.timeseries_wide(), None),
     )
-    assert "Grid connection" in str(pv_only) and "Battery" not in str(pv_only)
     assert graph_ids(pv_only) == {"visualization-grid-duration"}
-    assert len(pv_only[0].children) == 1 and len(pv_only[-1].children) == 1
+    assert len(pv_only) == 1 and len(pv_only[0].children) == 1
 
     # Nothing available: empty (the section is hidden).
     unavailable = {name: replace(r, available=False) for name, r in results.items()}
     assert viz.plant_sizing(unavailable) == []
-    assert viz.revenue_quality(unavailable, od.DAILY) == []
-
-
-def test_indicator_checks():
-    prices = {"export_at_nonpositive_mwh": 5.0, "price_market": "DayAhead"}
-    (exports,) = od.indicator_checks(prices, 100.0)
-    assert exports["status"] == "info"
-    assert exports["detail"] == "5.0% of exported energy · DayAhead price"
-    assert od.indicator_checks(None, None) == []
 
 
 def test_line_figure_reference_lines():
@@ -665,11 +700,13 @@ def test_detail_callback(afrr_run, tmp_path):
     path = str(afrr_run.save(tmp_path))
     assets, markets = viz.detail_outputs(path, None)
     window = od.time_window(afrr_run.timeseries_wide(), None)
-    assert len(assets.data[0].x) == len(window) <= 7 * 24 * 4
+    # Steps: one extra point closes the last period.
+    assert len(assets.data[0].x) == len(window) + 1 and len(window) <= 7 * 24 * 4
     assert "PV generation" not in trace_names(assets)  # empty generation row left out
     assert "Battery charge" in trace_names(assets)
-    assert all(
-        "<i>P_" in trace.hovertemplate and " MW" in trace.hovertemplate for trace in assets.data
+    power = [trace for trace in assets.data if " SOC" not in trace.name]  # SOC: right axis, %
+    assert power and all(
+        "<i>P_" in trace.hovertemplate and " MW" in trace.hovertemplate for trace in power
     )
     assert "DayAhead price" in trace_names(markets)
     bands = [t for t in markets.data if " band " in t.name and "price" not in t.name]
@@ -701,12 +738,8 @@ def test_overview_figures(afrr_run):
     assert trace_names(revenue) == {"DayAhead", "AFRR"}
     assert all("€" in text for text in revenue.data[0].customdata)  # compact hover values
 
-    streams, streams_note = viz.revenue_streams_view(data, afrr_run.kpis["revenue_total"])
-    shown = set(streams.data[0].y)
-    assert "AFRR · band up" in shown and not any("benefit" in label for label in shown)
-    assert all(text for text in streams.data[0].text)  # value labels at the bar ends
-    for label in {"DayAhead · buy", "AFRR · act up", "AFRR · act down"} - shown:
-        assert label in streams_note
+    by_market = viz.market_revenue_figure(data)
+    assert {t.y[0] for t in by_market.data if t.type == "bar"} == {"DayAhead", "AFRR"}
 
     by_market, _ = viz.energy_by_market_view(data)
     assert set(by_market.data[0].y) <= {
@@ -721,12 +754,52 @@ def test_overview_figures(afrr_run):
     assert all((sides[name] <= 0).all() for name in sides if name.endswith("→ battery"))
     assert all((sides[name] >= 0).all() for name in sides if name.endswith("→ grid"))
 
-    heatmap = viz.soc_heatmap_figure(data, by_month=False)
+    heatmap = viz.soc_heatmap_figure(data)
     assert heatmap.data[0].type == "heatmap" and heatmap.data[0].colorbar.tickformat == ".0%"
-    assert len(heatmap.data[0].x) == data.index.strftime("%Y-%m-%d").nunique()
+    days = data.index.strftime("%Y-%m-%d").nunique()  # short run: one column per day
+    assert len(heatmap.data[0].x) == days + 1  # cell edges
+    assert len(heatmap.data[0].customdata[0]) == days
 
     cycles, _ = viz.daily_cycles_view(data, afrr_run.inputs)
     assert cycles.data[0].type == "histogram"
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "noun", "bins"),
+    [
+        ("2025-01-01", "2025-12-31 23:45", "half-month", 24),
+        ("2025-05-01", "2025-08-31 23:45", "half-month", 8),
+        ("2024-01-01", "2025-12-31 23:45", "half-month", 48),  # two years: still 48
+        ("2023-01-01", "2025-12-31 23:45", "month", 36),  # three years: 72 half-months
+        ("2015-01-01", "2025-12-31 23:45", "quarter", 44),
+        ("2025-01-01", "2025-01-31 23:45", "day", 31),
+        ("2025-01-01", "2025-03-15 23:45", "week", 11),
+    ],
+)
+def test_soc_bins_half_months_at_most_48(start, end, noun, bins):
+    """User, 2026-12-03: SOC heatmap by half-month, never more than 48 columns; month labels
+    only (one tick per month, at its centre)."""
+    index = pd.date_range(start, end, freq="15min", tz="UTC")
+    result = od.soc_bins(index)
+    assert (result.noun, len(result.starts)) == (noun, bins)
+    assert result.edges[0] <= index[0] and result.edges[-1] > index[-1]
+    if noun == "half-month":
+        assert {e.day for e in result.edges} == {1, 16}
+        positions, labels = result.ticks()
+        assert len(labels) == bins // 2 and labels[0] == index[0].strftime("%b<br>%Y")
+        assert all(p.day in (15, 16) for p in positions)  # centre of each month
+        assert result.labels()[:2] == [
+            f"1–15 {index[0]:%b %Y}",
+            f"16–{(index[0] + pd.offsets.MonthEnd(0)).day} {index[0]:%b %Y}",
+        ]
+
+
+def test_soc_grid_by_half_month():
+    index = pd.date_range("2025-01-01", "2025-04-30 23:00", freq="h", tz="UTC")  # > 90 days
+    soc = pd.Series(0.2, index=index).where(index.day < 16, 0.8)
+    grid = od.soc_grid(pd.DataFrame({"SOC_b": soc}))
+    assert list(grid.columns.day) == [1, 16] * 4 and grid.shape == (24, 8)
+    assert grid.iloc[0].tolist() == pytest.approx([0.2, 0.8] * 4)
 
 
 def test_sankey_balances_and_hovers(afrr_run):
@@ -789,34 +862,104 @@ def test_headline_numbers(afrr_run, pv_run):
     items = viz.hero_items(afrr_run)
     assert [i["label"] for i in items] == ["Total revenue", "Revenue per year", "Equivalent cycles"]
     assert items[0]["primary"] and "extrapolated" in items[1]["sub"]
+    assert items[1]["title"] == "Revenue per year (365.25 days)"
     assert "per day" in items[2]["sub"]
     total = format_compact(afrr_run.kpis["revenue_total"], "€", 0)[0]  # 3 digits, as the rest
     assert f"children=['{total}'" in str(hero)
 
-    # Markets table: one row per market; captured price vs market average in the cell.
-    assert viz.market_columns(data)[:3] == ["Market", "Revenue", "Share"]
-    assert any("sell" in c for c in viz.market_columns(data))
-    rows = {r["label"]: r for r in viz.market_rows(afrr_run.kpis, data)}
+    # Markets table (user, 2026-12-02): volume and captured price as multi-line cells.
+    assert viz.market_columns(data) == ["Market", "Revenue", "Share", "Volume", "Captured price"]
+    rows = {r["label"]: r for r in viz.market_rows(afrr_run.kpis, data, afrr_run.market_data)}
     assert set(rows) == {"DayAhead", "AFRR"}
+    volume, price = rows["DayAhead"]["cells"][2:]
+    lines = {line["label"]: line for line in price["lines"]}
     expected = data["B_sell_DayAhead"].sum() / data["E_sell_DayAhead"].sum()
-    sell = viz.market_columns(data).index("Avg sell price · €/MWh") - 1
-    cell = rows["DayAhead"]["cells"][sell]
-    assert cell["value"] == f"{expected:,.1f}" and "vs mkt" in cell["sub"]
-    assert cell["status"] in {"ok", "warn"}
-    assert rows["AFRR"]["cells"][sell] is None  # no energy traded: "-"
+    assert lines["sell"]["value"] == f"{expected:,.1f} €/MWh"
+    # User, 2026-12-03: the market average beside each price, not on a line of its own; no net.
+    assert lines["sell"]["status"] in {"ok", "warn"} and lines["sell"]["ref"].startswith("avg ")
+    assert set(lines) <= {"sell", "buy"}
+    assert [line["label"] for line in volume["lines"]] == ["sold", "bought"]
+    reserve_volume, reserve_price = rows["AFRR"]["cells"][2:]
+    assert [line["label"] for line in reserve_volume["lines"]][0] == "avg band"
+    assert {line["label"] for line in reserve_price["lines"]} >= {"band"}
+    assert "↑" in reserve_volume["lines"][0]["value"]
     assert rows["DayAhead"]["color"] == market_color("DayAhead")
-    assert "data-table" in str(markets_card)
+    assert "data-table" in str(markets_card) and "table-line" in str(markets_card)
 
     energy = labels(viz.energy_rows(afrr_run, data))
     assert "Battery losses" in energy and "PV generation" not in energy
     assert "Equivalent cycles" not in energy  # in the hero strip
     pv_energy = labels(viz.energy_rows(pv_run, pv_run.timeseries_wide()))
-    assert "PV generation" in pv_energy and "Curtailment" in pv_energy
+    # No PV left unused in this run: a single "Unused PV" row (0), not the empty split.
+    assert "PV generation" in pv_energy and "Unused PV" in pv_energy
+    assert "Unused PV (grid limit)" not in pv_energy and "Not delivered to the grid" in pv_energy
+    # Everything not delivered comes after the heading.
+    heading = pv_energy.index("Not delivered to the grid")
+    assert pv_energy.index("Battery losses") > heading and pv_energy.index("Exported") < heading
 
     no_battery = replace(afrr_run, inputs={**afrr_run.inputs, "batteries": []})
     assert len(viz.hero_items(no_battery)) == 2
     assert "Battery losses" not in labels(viz.energy_rows(no_battery, data))
-    assert "Daily cycle limit" not in str(od.run_checks(no_battery.inputs, no_battery.kpis, data))
+
+
+def test_market_average_only_over_cleared_periods():
+    """User, 2026-12-02: IntraDay03 only clears from noon; the quarter-hours before are stored
+    as price 0 and pulled its "market average" down to about half."""
+    index = pd.date_range("2025-01-01", periods=4, freq="6h", tz="UTC")
+    data = pd.DataFrame(
+        {
+            "p_IntraDay03": [0.0, 0.0, 60.0, 40.0],
+            "E_sell_IntraDay03": [0.0, 0.0, 1.0, 0.0],
+            "B_sell_IntraDay03": [0.0, 0.0, 60.0, 0.0],
+            "E_buy_IntraDay03": [0.0, 0.0, 0.0, -2.0],
+            "B_buy_IntraDay03": [0.0, 0.0, 0.0, -80.0],
+            "B_benefit_IntraDay03": [0.0, 0.0, 60.0, -80.0],
+        },
+        index=index,
+    )
+    market_data = pd.DataFrame(
+        {
+            "time": list(index) * 2,
+            "market": "IntraDay03",
+            "dataset": ["e_pmi3"] * 4 + ["p_pmi3"] * 4,
+            "value": [0.0, 0.0, 500.0, 300.0, 0.0, 0.0, 60.0, 40.0],
+        }
+    )
+
+    assert od.market_average_price(data, "IntraDay03") == pytest.approx(25)  # all periods
+    assert od.market_average_price(data, "IntraDay03", market_data) == pytest.approx(50)
+    item = od.market_activity(data, market_data)["IntraDay03"]
+    assert (item["sold"], item["bought"], item["net"]) == (1.0, 2.0, -1.0)
+    assert (item["sell_price"], item["buy_price"], item["market_avg"]) == (60.0, 40.0, 50.0)
+    price = viz._energy_price(item)
+    sell, buy = price["lines"]
+    assert (sell["note"], sell["status"], sell["ref"]) == ("+10.0", "ok", "avg 50.0")
+    assert (buy["note"], buy["status"]) == ("-10.0", "ok")  # buying below the average
+
+
+def test_activation_price_is_the_market_price():
+    """User, 2026-12-03: the activation price is shown as published, whatever its sign; the
+    sign of the revenue comes from the energy (up +, down −). Down at −10 €/MWh earns."""
+    index = pd.date_range("2025-01-01", periods=2, freq="15min", tz="UTC")
+    data = pd.DataFrame(
+        {
+            "Band_down_AFRR": [2.0, 2.0],
+            "P_down_AFRR": [-1.0, -2.0],
+            "p_act_down_AFRR": [-10.0, 40.0],
+            "E_down_AFRR": [-0.25, -0.5],
+            "B_act_down_AFRR": [2.5, -20.0],  # −energy × price
+            "E_up_AFRR": [0.25, 0.0],
+            "B_act_up_AFRR": [25.0, 0.0],
+            "B_band_down_AFRR": [1.0, 1.0],
+            "B_benefit_AFRR": [3.5, -19.0],
+        },
+        index=index,
+    )
+    item = od.market_activity(data)["AFRR"]
+    weighted = (-0.25 * -10.0 + -0.5 * 40.0) / -0.75  # energy-weighted published price
+    assert item["down"]["activation_price"] == pytest.approx(-(2.5 - 20.0) / 0.75)
+    assert item["down"]["activation_price"] == pytest.approx(weighted)
+    assert item["up"]["activation_price"] == pytest.approx(100.0)
 
 
 def test_compact_components():
@@ -830,10 +973,12 @@ def test_compact_components():
                 "compact": True,
                 "primary": True,
             },
-            {"label": "B", "value": None, "unit": "€", "sub": "note"},
+            {"label": "B", "value": None, "unit": "€", "sub": "note", "title": "B (tip)"},
         ]
     )
     assert "hero-strip" in hero.className and len(hero.children) == 2
+    assert hero.children[0].children[0].title == "A"  # label tooltip: the label by default
+    assert hero.children[1].children[0].title == "B (tip)"
     assert "hero-primary" in hero.children[0].className
     assert hero.children[0].children[1].title == "12,345,678 €"  # full value in the tooltip
     assert "M€" in str(hero) and "note" in str(hero)
@@ -939,7 +1084,10 @@ def test_plant_groups(pv_run):
         ],
         "markets": [
             {"type": "DayAhead", "params": {}},
-            {"type": "AFRR", "params": {"act": "bin_max", "max_up": 2.5, "max_down": 2.5}},
+            {
+                "type": "AFRR",
+                "params": {"act": "bin_max", "seed": 42, "max_up": 2.5, "max_down": 2.0},
+            },
         ],
         "period": {
             "start": "2026-01-01T00:00:00+00:00",
@@ -970,9 +1118,17 @@ def test_plant_groups(pv_run):
         "Max cycles": "2 /day",
         "Yearly avg limit": "1.5 /day",
     }
-    assert markets == {"DayAhead": "energy", "AFRR": "band ↑2.5 / ↓2.5 MW", "activation": "bin_max"}
+    # Market rows carry only the name; every parameter is a row below it, the seed is hidden.
+    assert markets == {
+        "DayAhead": "",
+        "AFRR": "",
+        "activation": "bin_max",
+        "max up (MW)": "2.5",
+        "max down (MW)": "2",
+    }
     market_rows = groups[3]["rows"]
     assert market_rows[1]["color"] == market_color("AFRR") and market_rows[2]["indent"]
+    assert all(row["indent"] for row in market_rows[2:])
     assert period == {"Dates": "2026-01-01 → 2026-11-01", "Days": "305 d"}
     assert "Resolution" not in str(groups)
 
@@ -996,7 +1152,7 @@ def test_plant_groups(pv_run):
 def test_market_group_shows_the_intraday_caps():
     inputs = {"markets": [{"type": "IntraDay01", "params": {"max_sell": 3, "max_buy": None}}]}
     rows = rows_of(viz.market_group(inputs))
-    assert rows == {"IntraDay01": "energy", "max sell (MW)": "3"}
+    assert rows == {"IntraDay01": "", "max sell (MW)": "3"}
 
 
 def test_pv_group_of_schema_5_inputs():
@@ -1083,42 +1239,6 @@ def test_period_rule():
     assert weekly["x"].sum() == len(frame) and (weekly.index.dayofweek == 0).all()
 
 
-def test_run_checks(afrr_run):
-    data = afrr_run.timeseries_wide()
-    checks = {c["label"]: c for c in od.run_checks(afrr_run.inputs, afrr_run.kpis, data)}
-    assert {
-        "Daily cycle limit",
-        "Simultaneous charge and discharge",
-        "Energy balance",
-        "Export consistency",
-    } <= set(checks)
-    assert all(check["status"] in {"ok", "warn", "info"} for check in checks.values())
-    assert checks["Simultaneous charge and discharge"]["detail"] == "allowed by the model"
-    assert checks["Energy balance"]["status"] == "ok"  # the flows close by construction
-
-
-def test_check_functions():
-    cycles = pd.Series([1.0, 1.6, 1.7, 0.5])
-    assert od.check_cycle_limit(cycles, 1.5)["value"] == "2 days above 1.5/day"
-    assert od.check_cycle_limit(cycles, 1.5)["status"] == "warn"
-    assert od.check_cycle_limit(cycles, 2.0)["status"] == "ok"
-    assert od.check_cycle_limit(cycles, None)["value"] == "no limit set"
-
-    data = pd.DataFrame({"P_storage_charge": [-1.0, -1.0, 0.0], "P_storage_discharge": [1.0, 0, 0]})
-    assert od.check_simultaneous(data)["value"] == "1 periods (33.3%)"
-
-    links = [("PV", "Grid export", 90.0), ("PV", "Battery", 5.0), ("Battery", "Grid export", 5.0)]
-    assert od.check_energy_balance(links, 100.0)["status"] == "warn"  # 5 MWh missing
-    assert od.check_energy_balance(links, 95.0)["status"] == "ok"
-
-    exports = pd.DataFrame({"E_system_sell_generation": [50.0], "E_system_sell_storage": [50.0]})
-    assert od.check_export(exports, 100.0)["status"] == "ok"
-    assert od.check_export(exports, 101.0)["status"] == "warn"
-
-    assert od.check_curtailment(6.0, 100.0)["status"] == "warn"
-    assert od.check_curtailment(1.0, 100.0)["value"] == "1.0% of PV generation"
-
-
 def test_daily_cycles_highlight_days_above_limit():
     index = pd.date_range("2025-01-01", periods=3 * 24, freq="h")
     # Cycles as stored by the run (cell energy / 2 capacity): 0, 1.8 and 0.6 per day.
@@ -1128,6 +1248,25 @@ def test_daily_cycles_highlight_days_above_limit():
     assert footnote == "1 days above the limit"
     assert len(figure.data) == 2 and figure.data[1].marker.color == "#ffa94d"
     assert figure.layout.annotations[0].text == "max 1.5/day"
+
+
+def test_days_exactly_at_the_cycle_limit_are_not_above_it():
+    """User, 2026-12-02: days using exactly the limit (2.0, or 2.0000000000000013 from float
+    sums) were drawn right of the marker and partly in amber. Now they are in the (1.9, 2.0]
+    bin, left of the marker, and not highlighted."""
+    index = pd.date_range("2025-01-01", periods=3 * 96, freq="15min", tz="UTC")
+    per_period = [2.0 / 96] * 96 + [(2.0 + 1.3e-15) / 96] * 96 + [1.0 / 96] * 96
+    data = pd.DataFrame({"cycles_b": per_period}, index=index)
+    inputs = {"batteries": [{"name": "b", "capacity": 10, "max_cycles_day": 2}]}
+
+    figure, footnote = viz.daily_cycles_view(data, inputs)
+
+    assert footnote == "0 days above the limit"
+    assert len(figure.data) == 1  # no amber trace
+    bins = figure.data[0].xbins
+    edge = bins.start + round((2.0 - bins.start) / bins.size) * bins.size
+    assert edge > 2.0 and edge - 2.0 < 1e-5  # 2.0 falls in the bin that ends at the marker
+    assert histogram_figure(pd.Series([2.0]), bin_size=0.1).data[0].xbins.start == 0.0
 
 
 def test_series_labels():
@@ -1140,6 +1279,7 @@ def test_series_labels():
         "p_act_up_AFRR": "AFRR activation up price",
         "Band_down_AFRR": "AFRR band down",
         "P_sell_X": "X sell",
+        "SOC_b": "b SOC",  # SOC line of the storage row (2026-11-30)
     }
 
 
@@ -1298,6 +1438,28 @@ def test_check_tile_and_labels_option():
 def test_market_base_colors():
     assert market_color("AFRR") == color_for("B_benefit_AFRR") == color_for("E_up_AFRR")
     assert color_for("p_act_up_AFRR") == "red"  # fixed colors keep priority
+
+
+def test_every_named_color_has_rgb():
+    """User, 2026-12-11: matplotlib is no longer a dependency; ``styles.to_rgb`` turns the CSS
+    names of the palette into RGB, so every name used there must be in ``CSS_NAMES``."""
+    from powersim.visualization import styles
+
+    names = [
+        color
+        for palette in (
+            styles.MARKET_COLORS,
+            styles.ASSET_COLORS,
+            styles.MARKET_BASE_COLORS,
+            dict(enumerate(styles._FALLBACK_PALETTE)),
+        )
+        for color in palette.values()
+        if not color.startswith("#")
+    ]
+    assert all(styles.to_rgb(name) is not None for name in names), names
+    assert styles.to_rgb("turquoise") == pytest.approx((64 / 255, 224 / 255, 208 / 255))
+    assert styles.to_rgb("#ff0000") == (1.0, 0.0, 0.0)
+    assert styles.to_rgb("rgba(1,2,3,0.5)") is None
 
 
 def test_units_hover_and_axes():

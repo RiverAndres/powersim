@@ -29,12 +29,16 @@ A saved simulation (:class:`SimulationRun`) gets its derived indicators when it 
 older runs and :func:`load_derived` reads them.
 """
 
+# The only place to bump the version (pyproject.toml and the dashboard read it from here).
+__version__ = "0.2.0"
+
 from .assets import Battery, Photovoltaic, System
 from .markets import AFRR, MFRR, DayAhead, IntraDay01, IntraDay02, IntraDay03, MarketDataError
 from .optimizers import PerfectOptimizer
 from .runs import SimulationRun, list_runs, load_derived, update_runs
 
 __all__ = [
+    "__version__",
     "DayAhead",
     "IntraDay01",
     "IntraDay02",

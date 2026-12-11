@@ -22,6 +22,63 @@ def energy(data: pd.DataFrame, variable: str) -> float:
     return abs(float((data[variable] * period_hours(data.index)).sum()))
 
 
+# Energy flows per period (``energy_flows``), MW, positive (the direction is in the name),
+# measured at the plant's internal node (modules side). Stored in runs of schema 7+.
+FLOW_COLUMNS = (
+    "P_flow_pv_battery",
+    "P_flow_pv_grid",
+    "P_flow_grid_battery",
+)
+
+
+def energy_flows(data: pd.DataFrame) -> pd.DataFrame:
+    """PV -> battery, PV -> grid and grid -> battery per period (MW, ``FLOW_COLUMNS``), from the
+    netted series of the run (user, 2026-12-11; one battery per system).
+
+    Balance of the modules at the internal node, with G = ``P_generation`` − ``P_excess`` and
+    P_bat = ``P_storage_discharge`` + ``P_storage_charge`` (+ discharge, − charge):
+
+    - PV: G = P_pv→bat + P_pv→grid
+    - battery: P_bat = P_bat↔grid − P_pv→bat (P_bat↔grid + to the grid, − from it)
+    - grid: P_grid = G + P_bat = P_pv→grid + P_bat↔grid
+
+    The meter nets import and export, so the PV does not go to the grid while the grid charges
+    the battery: P_pv→grid = min(max(P_grid, 0), G), then P_pv→bat = G − P_pv→grid and
+    P_grid→bat = max(P_pv→grid − P_grid, 0). P_grid is taken at the internal node (from the
+    balance itself), not at the meter: ``System.efficiency`` and the energy the model burns by
+    importing and exporting at once lie between the node and the meter, so they are connection
+    losses, and P_pv→bat + P_grid→bat is always the battery charge. Missing series count as 0.
+    """
+
+    def series(column):
+        if column not in data:
+            return pd.Series(0.0, index=data.index)
+        return data[column].astype(float)
+
+    pv = (series("P_generation") - series("P_excess")).clip(lower=0)
+    battery = series("P_storage_discharge") + series("P_storage_charge")
+    grid = pv + battery
+    pv_to_grid = pd.concat([grid.clip(lower=0), pv], axis=1).min(axis=1)
+    pv_to_battery = pv - pv_to_grid
+    grid_to_battery = (pv_to_grid - grid).clip(lower=0)
+    flows = (pv_to_battery, pv_to_grid, grid_to_battery)
+    return pd.DataFrame(dict(zip(FLOW_COLUMNS, flows, strict=True)), index=data.index)
+
+
+def run_flows(data: pd.DataFrame) -> pd.DataFrame:
+    """The energy flows of a run (``FLOW_COLUMNS``): the stored ones (schema 7+) or, for older
+    runs, computed with ``energy_flows`` from its series."""
+    if all(column in data for column in FLOW_COLUMNS):
+        return data[list(FLOW_COLUMNS)].abs()
+    return energy_flows(data)
+
+
+def system_efficiency(inputs: dict | None) -> float:
+    """``System.efficiency`` of the run inputs (every run stores it); 1 without inputs."""
+    efficiency = ((inputs or {}).get("system") or {}).get("efficiency")
+    return float(efficiency) if efficiency else 1.0
+
+
 def plant_cycles(data: pd.DataFrame, inputs: dict) -> pd.Series:
     """Equivalent full cycles of the plant in each period, as the model counts them.
 
