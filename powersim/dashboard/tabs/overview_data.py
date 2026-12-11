@@ -1,5 +1,5 @@
 """Pure computations behind the Visualization tab (no Dash): plant ratings, energy flows,
-captured prices, daily cycles, sanity checks, series labels and time windows.
+captured prices, daily cycles, series labels and time windows.
 
 Inputs are a run's ``inputs`` / ``kpis`` dicts and its wide time series (one column per
 variable). Series are selected by variable prefix, never by market name.
@@ -38,7 +38,7 @@ FLOWS = [
 ]
 
 # PV the plant leaves unused (P_excess, split into P_excess_forced / _voluntary). Not called
-# "curtailment" in the UI (user, 2026-12-02): the grid operator's curtailment is not simulated,
+# "curtailment" in the UI: the grid operator's curtailment is not simulated,
 # so that word would suggest it is. Grid limit = does not fit through the connection; economic
 # = left by choice (prices <= 0, backing a downward band...).
 UNUSED_PV = "Unused PV"
@@ -217,7 +217,7 @@ def market_activity(data: pd.DataFrame, market_data: pd.DataFrame | None = None)
     None when the market has none), ``activated`` energy (MWh, absolute), ``band_price``:
     band revenue / Σ band × dt (€/MW·h, availability paid per hour of band) and
     ``activation_price``: energy-weighted activation price = activation revenue / activated
-    energy with its sign (up +, down −, as export / import; user 2026-12-03): the price is
+    energy with its sign (up +, down −, as export / import): the price is
     the market's, whatever its sign. A down activation at −10 €/MWh shows −10 and earns
     (−energy × −10 > 0); at +19 it shows +19 and pays, like buying energy.
     """
@@ -343,10 +343,8 @@ def sankey_links(
     so the PV node and the returned generation are the production before the inverter limit.
     Zero flows are kept (the figure drops them).
     """
-    # Built from the exact run totals (user, 2026-12-02), not from the per-period flow split
-    # (E_system_sell_* / E_storage_charge_*): with the meter netted per period that split put
-    # more energy into the battery than it charged. Only the batteries take from the grid and
-    # only the grid takes from the batteries, so: grid -> battery = import x efficiency, battery
+    # Built from the exact run totals. Only the batteries take from the grid and only the grid
+    # takes from the batteries, so: grid -> battery = import x efficiency, battery
     # -> grid = discharge x efficiency (at the meter), PV gets the rest of each; every flow at
     # the meter, losses in between.
     pv = energy(data, "P_generation")
@@ -363,8 +361,7 @@ def sankey_links(
     battery_to_grid = min(discharged * efficiency, exported)
     pv_to_grid = min(max(exported - battery_to_grid, 0.0), max(pv - unused - pv_to_battery, 0.0))
     battery_losses = max(charged - discharged - stored, 0.0)
-    # PV-side residual: transformer losses plus energy the model imports and exports in the
-    # same period (only the netted meter is in the run), so the PV node balances exactly.
+    # PV-side residual, so the PV node balances exactly.
     system_from_pv = max(pv - unused - pv_to_battery - pv_to_grid, 0.0)
     system_from_battery = max(discharged - battery_to_grid, 0.0)
     links = [
@@ -421,7 +418,7 @@ def cycle_limit(inputs: dict) -> float | None:
     return min(limits) if limits else None
 
 
-SOC_MAX_BINS = 48  # columns of the SOC heatmap at most (user, 2026-12-03)
+SOC_MAX_BINS = 48  # columns of the SOC heatmap at most
 
 
 @dataclass(frozen=True)
@@ -469,8 +466,8 @@ _LONG_RUN_BINS = [
 
 def soc_bins(index: pd.DatetimeIndex, max_bins: int = SOC_MAX_BINS) -> TimeBins:
     """Columns of the SOC heatmap: the finest bins with at most ``max_bins`` columns. Runs
-    longer than 90 days (monthly charts) start at half-months (1st-15th, 16th-end; user,
-    2026-12-03), shorter runs at days, then weeks; above, months, 2 months, quarters..."""
+    longer than 90 days (monthly charts) start at half-months (1st-15th, 16th-end),
+    shorter runs at days, then weeks; above, months, 2 months, quarters..."""
     candidates = _LONG_RUN_BINS if period_rule(index) is MONTHLY else _SHORT_RUN_BINS
     candidates = candidates + [c for c in _LONG_RUN_BINS if c not in candidates]
     for candidate in candidates:

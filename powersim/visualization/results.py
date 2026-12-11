@@ -32,8 +32,7 @@ class SimulationResult:
         series = pd.DataFrame(index=system_results.index)
 
         # P_export / P_import are read at the meter, after System.efficiency. Netted per period:
-        # if the model exports and imports in the same period, only the net is kept (see
-        # .claude/TODO.md, "Simultaneous import and export at the meter").
+        # if the model exports and imports in the same period, only the net is kept.
         export, imported = _net(system_results["P_grid_export"], system_results["P_grid_import"])
         series["P_system_import"] = imported
         series["P_system_export"] = export

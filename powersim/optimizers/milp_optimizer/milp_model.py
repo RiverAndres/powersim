@@ -37,7 +37,7 @@ from .milp_modules import Milp_System
 # above the gap after the root node, and the branch and bound then barely improves for hours; 0.5
 # lets the root node run a second sub-MIP that usually closes it (2025 data, 3 months with aFRR
 # guarantee and resting_period: > 2 h -> 259 s, gap 0.54 %).
-# parallel "off" (user, 2026-11-20): "on" makes HiGHS solve LPs with its parallel dual simplex
+# parallel "off": "on" makes HiGHS solve LPs with its parallel dual simplex
 # (PAMI, it also overrides simplex_strategy), which got stuck for good near the optimum (unstable
 # factorization, no more pivots) on a 2025 year with a 4 h aFRR guarantee; the serial dual
 # simplex solved it in 167 s.
@@ -215,11 +215,7 @@ class PerfectOptimizer(Optimizer):
         )
 
         # VARIABLES
-        ## MARKET VARIABLES
-        # NONE
-
         ## SYSTEM VARIABLES
-        # self.model.bin_system = pyo.Var(self.model.T, domain = pyo.Binary)
         self.model.P_import = pyo.Var(self.model.T, domain=pyo.NonNegativeReals, initialize=0)
         self.model.P_export = pyo.Var(self.model.T, domain=pyo.NonNegativeReals, initialize=0)
 
@@ -294,7 +290,7 @@ class PerfectOptimizer(Optimizer):
         )
 
         # MARKET GLOBAL CONSTRAINTS
-        ## Balace between markets and output power
+        ## Balance between the markets and the power at the meter
 
         def market_sell_limit(m, t):
             return (
@@ -482,13 +478,6 @@ class PerfectOptimizer(Optimizer):
     def _solve(self):
 
         solver = pyo.SolverFactory(self.solver_name)
-        # solver.options["mip_rel_gap"] = self.precision / 100
-        # solver.options["solver"] = "aa"
-        # solver.options["parallel"] = "on"
-        # solver.options["threads"] = 12
-        # solver.options["log_to_console"] = "true"
-        # solver.options["output_flag"] = "true"
-
         options = {
             "mip_rel_gap": self.precision / 100,
             **DEFAULT_SOLVER_OPTIONS,

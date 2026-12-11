@@ -25,9 +25,9 @@ def _cleanup_cache(ttl_seconds):
     if LAST_CLEANUP_FILE.exists():
         last_cleanup = float(LAST_CLEANUP_FILE.read_text())
         if now - last_cleanup < ttl_seconds:
-            return  # no toca limpiar todavía
+            return  # cleaned recently
 
-    # eliminar archivos expirados
+    # Remove the expired files.
     for file in CACHE_DIR.glob("*.pkl"):
         age = now - file.stat().st_mtime
         if age > ttl_seconds:
@@ -51,15 +51,13 @@ def df_cache(ttl_seconds=86400):
             if cache_file.exists():
                 age = time.time() - cache_file.stat().st_mtime
                 if age < ttl_seconds:
-                    # print("Loading dataframe from cache")
                     with open(cache_file, "rb") as f:
                         return pickle.load(f)
 
-            # print("Cache miss → executing function")
             df = func(*args, **kwargs)
 
             if not isinstance(df, pd.DataFrame):
-                raise TypeError("df_cache solo soporta funciones que devuelven DataFrame")
+                raise TypeError("df_cache only supports functions that return a DataFrame")
 
             with open(cache_file, "wb") as f:
                 pickle.dump(df, f)

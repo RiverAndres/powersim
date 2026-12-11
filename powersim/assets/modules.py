@@ -33,7 +33,7 @@ class Module:
 
 
 # Production profiles without time zone are read in CET: UTC+1 all year, no daylight saving
-# (user, 2026-11-25: the default of PVsyst exports). "Etc/GMT-1" is UTC+1 (POSIX inverts the
+# (the default of PVsyst exports). "Etc/GMT-1" is UTC+1 (POSIX inverts the
 # sign). Market dates without time zone are Madrid time instead (esios_request).
 PROFILE_TZ = "Etc/GMT-1"
 
@@ -74,8 +74,7 @@ PVGIS_CACHE_SECONDS = 30 * 86400
 PVGIS_STEP = pd.Timedelta("15min")
 
 # PVGIS production is 0 while the sun is lower than this (degrees above the horizon, with
-# refraction, at the middle of each quarter-hour). User, 2026-11-23: the interpolated PVGIS
-# values and its ideal tracker overstate the output with a grazing sun (before sunrise even).
+# refraction, at the middle of each quarter-hour): the interpolated PVGIS values and its ideal tracker overstate the output with a grazing sun (before sunrise even).
 MIN_SUN_ELEVATION = 5.0
 
 
@@ -715,7 +714,7 @@ def _check_battery(
         )
 
 
-MAX_BATTERIES = 1  # batteries per system supported (user, 2026-12-11, version 0.2.0)
+MAX_BATTERIES = 1  # batteries per system supported
 
 
 class System:
@@ -800,7 +799,7 @@ Modules=[{batteries_repr}, {generators_repr}]\
 
         :param module: The ``Battery`` or ``Photovoltaic`` to add.
         :returns: The system itself, so calls can be chained.
-        Only one ``Battery`` per system for now (user, 2026-12-11, version 0.2.0).
+        Only one ``Battery`` per system for now.
 
         :raises TypeError: If ``module`` is neither a ``Battery`` nor a ``Photovoltaic``.
         :raises ValueError: If the system already has a battery and ``module`` is another one,

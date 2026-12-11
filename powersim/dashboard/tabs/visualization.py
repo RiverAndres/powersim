@@ -57,10 +57,11 @@ MARKET_OPERATION_PREFIXES = ("P_sell_", "P_buy_", "P_up_", "P_down_", "Band_up_"
 # Sankey nodes: label -> (color key, column). Sources on the left (PV above Grid import),
 # Battery in the middle, Grid export on the right. Loss and unused-PV nodes get their own x
 # (0.72, room for labels such as "Unused PV (economic) · 3,955 MWh") so they are not pushed
-# under the tall Grid export node, but are stacked with it ("out"), below it. y is computed from the flows (``sankey_figure(columns=...)``) so every column fits
-# whatever the node sizes (a standalone battery has one tall Grid import node), with a 30 px gap
-# that keeps the labels of small nodes apart. Labels of the right-hand nodes are drawn on their
-# left (plotly does so for the last layer).
+# under the tall Grid export node, but are stacked with it ("out"), below it. y is computed
+# from the flows (``sankey_figure(columns=...)``) so every column fits whatever the node sizes
+# (a standalone battery has one tall Grid import node), with a 30 px gap that keeps the labels
+# of small nodes apart. Labels of the right-hand nodes are drawn on their left (plotly does so
+# for the last layer).
 NODES = {
     "PV": ("pv", 0.01),
     "Grid import": ("grid", 0.01),
@@ -106,7 +107,7 @@ MARKET_PARAM_LABELS = {
     "max_down": "max down (MW)",
 }
 HIDDEN_MARKET_PARAMS = {"seed"}
-DAYS_PER_YEAR = 365.25  # revenue per year = total / (days simulated / 365.25), user 2026-11-30
+DAYS_PER_YEAR = 365.25  # revenue per year = total / (days simulated / 365.25)
 NO_FLOWS = "No energy flows between the assets and the grid in this run"
 
 OVERVIEW_GRAPHS = [
@@ -325,7 +326,7 @@ def overview_outputs(path) -> tuple:
 
 def detail_outputs(path, week) -> tuple:
     """Outputs of the detail callback: assets and markets charts of the chosen 7-day window,
-    drawn as steps (each value constant over its period; user, 2026-11-30)."""
+    drawn as steps (each value constant over its period)."""
     if not path:
         return EMPTY_FIGURE, EMPTY_FIGURE
     window = od.time_window(load_timeseries(path), week)
@@ -336,7 +337,7 @@ def detail_outputs(path, week) -> tuple:
     )
 
 
-# ---------- Plant, headline numbers, checks ----------
+# ---------- Configuration and headline numbers ----------
 
 
 def plant_groups(inputs: dict, data: pd.DataFrame | None = None) -> list[dict]:
@@ -616,7 +617,7 @@ PRICE_TITLE = (
 
 
 def market_columns(data: pd.DataFrame | None = None) -> list[str]:
-    """Headers of the markets table (user, 2026-12-02): market, revenue, share, volume (how
+    """Headers of the markets table: market, revenue, share, volume (how
     much and in which direction the plant trades there) and captured price (at what price)."""
     return list(MARKET_COLUMNS)
 
@@ -659,8 +660,7 @@ def _activity_cells(item: dict) -> tuple[dict | None, dict | None]:
 
 
 def _energy_volume(item: dict) -> dict | None:
-    """Sold and bought, always in MWh (one unit in the whole column; no net, user
-    2026-12-03)."""
+    """Sold and bought, always in MWh (one unit in the whole column; no net)."""
     lines = [
         table_line(label, f"{item[key]:,.0f} MWh")
         for label, key in (("sold", "sold"), ("bought", "bought"))
@@ -671,8 +671,7 @@ def _energy_volume(item: dict) -> dict | None:
 
 def _energy_price(item: dict) -> dict | None:
     """Sell / buy captured price, each followed by "+3.1  avg 62.1": the difference with the
-    market average (coloured) and that average (faint), on the same line, not a line of its
-    own (user 2026-12-03)."""
+    market average (coloured) and that average (faint), on the same line."""
     average = item["market_avg"]
     lines = []
     for label, key, better in (("sell", "sell_price", 1), ("buy", "buy_price", -1)):
@@ -869,8 +868,7 @@ def market_revenue_figure(data: pd.DataFrame) -> go.Figure:
     """One horizontal bar per market: its revenue streams stacked (income to the right,
     costs to the left; market colour, translucent for costs), each segment named inside when
     it fits; a white tick at the net and the net in its own column at the right. Markets
-    sorted by net, largest on top. Tried in the Sandbox (user, 2026-12-02), replaced Revenue by
-    stream on 2026-12-11."""
+    sorted by net, largest on top."""
     totals, market_of = od.revenue_streams(data)
     if totals.empty:
         return EMPTY_FIGURE
@@ -903,8 +901,8 @@ def market_revenue_figure(data: pd.DataFrame) -> go.Figure:
             )
         )
     # Net tick: a line as tall as the bar (shape in category units, so it follows the bar
-    # thickness whatever the number of markets; user 2026-12-03: a fixed-size marker was
-    # short with one market) and an invisible marker for its hover.
+    # thickness whatever the number of markets; a fixed-size marker is short with one
+    # market) and an invisible marker for its hover.
     half = (1 - NET_BARGAP) / 2
     for position, value in enumerate(net.values):
         fig.add_shape(
@@ -974,12 +972,9 @@ def market_revenue_figure(data: pd.DataFrame) -> go.Figure:
 # ---------- Plant sizing ----------
 
 
-# ---------- Plant ratios ----------
-
-
 def power_ratios(inputs: dict, data: pd.DataFrame | None = None) -> list[dict]:
     """Rows of the plant ratios table: every rated power over the export capacity (the
-    reference, user 2026-12-11) and the battery capacity over the mean daily PV production
+    reference) and the battery capacity over the mean daily PV production
     (``P_generation`` of ``data`` per simulated day). Each row: ``label``, ``value`` (text),
     ``ratio``, ``of`` (what the ratio is relative to), ``reference`` and ``color``. Ratings
     missing from the inputs, and ratios without their reference, are skipped."""
@@ -1031,8 +1026,7 @@ def power_ratios(inputs: dict, data: pd.DataFrame | None = None) -> list[dict]:
 
 def power_ratios_table(inputs: dict, data: pd.DataFrame | None = None):
     """Table of ``power_ratios`` (half width): element, rating and its ratio, which says what
-    it is relative to; the reference is marked in its label. Tried in the Sandbox, moved to
-    Plant sizing on 2026-12-11 (user)."""
+    it is relative to; the reference is marked in its label."""
     table = data_table(
         ["Element", "Rating", "Ratio"],
         [
@@ -1055,8 +1049,7 @@ def plant_sizing(results: dict[str, Indicator], battery_curve: pd.DataFrame | No
     """Which component limits the plant: a row with the net POI (left) and battery (right)
     duration curves. The battery curve (``od.battery_duration``) is left out when it does not
     differ from the POI curve (``od.curves_differ``), e.g. battery-only runs; the POI curve
-    then takes the full width. Empty list when there is nothing to show. The grid connection and
-    battery lists that were above them were removed (user, 2026-12-11)."""
+    then takes the full width. Empty list when there is nothing to show."""
     grid = _kpis(results["grid"])
     body = []
     charts = []
@@ -1164,7 +1157,7 @@ def period_flows_figure(data: pd.DataFrame, rule: od.PeriodRule | None = None) -
 def soc_heatmap_figure(data: pd.DataFrame, bins: od.TimeBins | None = None) -> go.Figure:
     """Mean SOC of all batteries (0-1) as a heatmap: time bins on x (``od.soc_bins``:
     half-months for runs over 90 days, coarser when there would be more than 48 columns, days
-    or weeks for short runs; user 2026-12-03), hour of day on y. Each column spans its bin;
+    or weeks for short runs), hour of day on y. Each column spans its bin;
     labels stay one per month with half-months."""
     bins = bins or od.soc_bins(data.index)
     return heatmap_figure(
@@ -1188,7 +1181,7 @@ def daily_cycles_view(data: pd.DataFrame, inputs: dict) -> tuple[go.Figure, str]
 
     The battery ``max_cycles_day`` limit, when set, is drawn as a vertical marker and the days
     above it in the warning color. Bins are (a, b] so the days that use exactly the limit sit
-    left of the marker (user, 2026-12-02: they looked above it with [a, b) bins).
+    left of the marker (with [a, b) bins they would look above it).
     """
     cycles = od.daily_cycles(data, inputs)
     limit = od.cycle_limit(inputs)
@@ -1268,7 +1261,7 @@ def assets_figure_from(
     )
     soc = soc_trajectory(data)
     if storage_row and not soc.empty:
-        # SOC on the right of the storage row (user, 2026-11-30): 50 % at 0 MW, 0 % / 100 % at
+        # SOC on the right of the storage row: 50 % at 0 MW, 0 % / 100 % at
         # the lowest / highest power tick (the power axis is made symmetric around 0).
         power = pd.concat([frame for _, frame, shared, _ in kept if shared], axis=1)
         bound = nice_bound(float(power.abs().max().max()))
@@ -1304,8 +1297,8 @@ def generation_split(data: pd.DataFrame) -> pd.DataFrame:
     production available, minus ``P_excess``) and what is curtailed: ``P_excess_voluntary``
     then ``P_excess_forced`` when the run stores the split, ``P_excess`` otherwise (MW, ≥ 0).
     Above them ``P_clipping``: production lost at the inverter limit, before ``P_generation``
-    (runs since schema 6). The column order is the stacking order, bottom to top (user,
-    2026-11-25 / 2026-11-30: PV used, voluntary, forced, clipping on top). Loss series that are
+    (runs since schema 6). The column order is the stacking order, bottom to top (PV
+    used, voluntary, forced, clipping on top). Loss series that are
     0 in the whole window are left out."""
     if "P_generation" not in data:
         return pd.DataFrame(index=data.index)

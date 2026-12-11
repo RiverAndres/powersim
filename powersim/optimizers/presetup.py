@@ -27,7 +27,7 @@ from ..markets.markets import (
     MarketDataError,
 )
 
-# Resolution of the model: every dataset is converted to it (user decision, 2026-11-13).
+# Resolution of the model: every dataset is converted to it.
 RESOLUTION = pd.Timedelta("15min")
 
 # How a dataset is converted to the model resolution: by exact name first, then by prefix.

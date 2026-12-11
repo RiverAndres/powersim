@@ -38,7 +38,7 @@ MFRR_MARI_START = pd.Timestamp("2024-12-09T23:00:00Z")
 # a different draw every time.
 DEFAULT_ACTIVATION_SEED = 42
 
-# Hours the aFRR band must be deliverable if fully activated (user, 2026-11-14).
+# Hours the aFRR band must be deliverable if fully activated.
 DEFAULT_GUARANTEE_HOURS = 1.5
 
 

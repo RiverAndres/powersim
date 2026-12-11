@@ -200,7 +200,7 @@ class Milp_Battery(Battery):
 
             model.add_component(f"cycles_{name}", pyo.Constraint(model.T, rule=cycles_rule))
 
-        # Average limits are prorated (user, 2026-11-25): the budget of a month / year is the
+        # Average limits are prorated: the budget of a month / year is the
         # limit x the days the simulation covers in it, not the whole calendar month / year.
         # Periods of each day / month / year, grouped once (summing over model.T for every group
         # made the build grow with periods x groups).
@@ -239,7 +239,6 @@ class Milp_Battery(Battery):
                 f"max_cycles_day_monthly_avg{name}", pyo.Constraint(month, rule=max_cycles_month)
             )
 
-        # limitacion de rsoc anual o mensual.
         if self.rsoc:
             rsoc_min = min(self.rsoc[:2])
             rsoc_max = max(self.rsoc[:2])

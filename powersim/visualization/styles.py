@@ -77,7 +77,7 @@ NODE_COLORS = {
     "losses": "#5c5f66",
 }
 
-# Status of a check (ok / warn / info); same values as --positive / --warn / --accent in the
+# Status colors (ok / warn / info); same values as --positive / --warn / --accent in the
 # dashboard CSS.
 STATUS_COLORS = {"ok": "#69db7c", "warn": "#ffa94d", "info": "#4dabf7"}
 

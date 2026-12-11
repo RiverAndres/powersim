@@ -33,7 +33,7 @@ FLOW_COLUMNS = (
 
 def energy_flows(data: pd.DataFrame) -> pd.DataFrame:
     """PV -> battery, PV -> grid and grid -> battery per period (MW, ``FLOW_COLUMNS``), from the
-    netted series of the run (user, 2026-12-11; one battery per system).
+    netted series of the run (one battery per system).
 
     Balance of the modules at the internal node, with G = ``P_generation`` − ``P_excess`` and
     P_bat = ``P_storage_discharge`` + ``P_storage_charge`` (+ discharge, − charge):

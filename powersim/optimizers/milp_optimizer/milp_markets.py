@@ -32,9 +32,6 @@ class Milp_DayAhead(DayAhead):
         prices = self.datasets["p_pmd"]["value"].to_dict()
         energy = self.datasets["e_pmd"]["value"].to_dict()
 
-        # Sets
-        # NONE
-
         # Parameters
         model.add_component(
             f"p_{self.name}",
@@ -138,9 +135,6 @@ class Milp_IntraDay01(IntraDay01):
         self.name = self.__class__.__name__
         prices = self.datasets["p_pmi1"]["value"].to_dict()
         energy = self.datasets["e_pmi1"]["value"].to_dict()
-
-        # Sets
-        # NONE
 
         # Parameters
         model.add_component(
@@ -263,9 +257,6 @@ class Milp_IntraDay02(IntraDay02):
         prices = self.datasets["p_pmi2"]["value"].to_dict()
         energy = self.datasets["e_pmi2"]["value"].to_dict()
 
-        # Sets
-        # NONE
-
         # Parameters
         model.add_component(
             f"p_{self.name}",
@@ -386,9 +377,6 @@ class Milp_IntraDay03(IntraDay03):
         self.name = self.__class__.__name__
         prices = self.datasets["p_pmi3"]["value"].to_dict()
         energy = self.datasets["e_pmi3"]["value"].to_dict()
-
-        # Sets
-        # NONE
 
         # Parameters
         model.add_component(
@@ -521,9 +509,6 @@ class Milp_AFRR(AFRR):
         band_afrr_down = self.datasets["band_afrr_down"]["value"].to_dict()
 
         e_afrr_act_up, e_afrr_act_down = self._energy_activation_requirements()
-        # Sets
-        # NONE
-
         # Parameters
         model.add_component(
             f"p_up_{self.name}",
@@ -622,9 +607,10 @@ class Milp_AFRR(AFRR):
             pyo.Constraint(
                 model.T,
                 rule=lambda m, t: (
-                    getattr(m, f"P_up_{self.name}")[t]  # Var
-                    == getattr(m, f"e_act_up_{self.name}")[t]  # Param from 0 to 1
-                    * getattr(m, f"Band_up_{self.name}")[t]  # Var ofered act band
+                    # activated power = activation share (input, 0-1) x band offered
+                    getattr(m, f"P_up_{self.name}")[t]
+                    == getattr(m, f"e_act_up_{self.name}")[t]
+                    * getattr(m, f"Band_up_{self.name}")[t]
                 ),
             ),
         )

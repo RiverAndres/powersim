@@ -1,9 +1,6 @@
 def calculate_time_deltas(time_index) -> dict:
-    """
-    Devuelve un dict:
-        {t: delta_t_en_horas}
-    El último timestep usa el mismo dt que el anterior.
-    """
+    """Length in hours of each period of ``time_index``, as ``{t: dt}``; the last period gets
+    the length of the previous one."""
     deltas = {}
 
     for i, t in enumerate(time_index):

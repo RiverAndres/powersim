@@ -16,6 +16,7 @@ It lets you describe a system (for now, batteries and/or photovoltaic plants), c
 - [Saving and viewing runs](#saving-and-viewing-runs)
 - [Core concepts](#core-concepts)
 - [Architecture and extending the library](#architecture-and-extending-the-library)
+- [License](#license)
 
 ## Current scope
 
@@ -49,7 +50,7 @@ powersim aims to simulate a possible *real* operation of a *real* asset. Planned
 - Better parametrization of the assets, including the usage restrictions typically imposed by manufacturers.
 - Other European electricity markets.
 - Market price forecasting algorithms.
-- Operation algorithms that do not rely on perfect foresight
+- Operation algorithms that do not rely on perfect foresight.
 
 ## Requirements
 
@@ -180,7 +181,8 @@ reads the runs folder; it never runs simulations.
    while the app is open appear after pressing **Refresh**.
 
 Options: `--port` (default 8050), `--host` (default 127.0.0.1, local only), `--debug` (Dash
-debug mode with auto-reload). Stop it with `Ctrl+C`.
+debug mode with auto-reload), `--info` (text of the header) and `--about` (Markdown text at the
+bottom of the left panel). Stop it with `Ctrl+C`.
 
 ## Core concepts
 
@@ -307,7 +309,7 @@ Each dataset is a DataFrame indexed by time (UTC) with a `value` column and one 
 
 The activation probability in a period is the system activated energy over the reference volume × the period length (band for aFRR, reserve requirement for mFRR). With `"bin_prop"` the share of the offer activated is that probability when the draw activates it; with `"bin_max"` it is 1. With `"rand"` the share is uniform in [0, 1) in every period where the system was activated in that direction. Only one direction is activated per period. aFRR pays the band (€/MW per period) and the activated energy; mFRR only the activated energy (from 2024-12-09 23:00 UTC at the single MARI price).
 
-The model always works on quarter-hour periods: hourly data is converted (prices and powers repeated, energies spread over the four quarters) and quarter-hours a market does not publish count as 0, with a warning.
+The model always works on quarter-hour periods: hourly data is converted (prices and powers repeated, energies spread over the four quarters) and quarter-hours a market does not publish count as 0 (counted in the presetup report, see `print_presetup` below).
 
 ### Optimizers
 
@@ -372,4 +374,6 @@ If a market has no entry in `market_map`, the optimizer raises a `TypeError` tha
 2. Create the child class of each optimizer that should support it, with the model components.
 3. Register it in that optimizer's `market_map` (or in the child system's `module_map`).
 
-<!-- TODO: add License and Contributing sections -->
+## License
+
+powersim is released under the [MIT License](LICENSE).
